@@ -728,6 +728,13 @@ async def api_status(session: Session = Depends(get_session)):
     except Exception as e:
         status["chd"] = {"error": str(e)}
 
+    # RomM scan hook — is it on/configured, and how did the last scan request go.
+    try:
+        from app.services.romm import romm_status
+        status["romm"] = romm_status(session)
+    except Exception as e:
+        status["romm"] = {"error": str(e)}
+
     # Library directories (LibraryRoot) — the combined collection is their union.
     try:
         from app.services import library_roots

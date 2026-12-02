@@ -34,6 +34,7 @@ app/
     settings.py        # Canonical settings accessors + DEFAULT_SETTINGS (leaf: imports only app.db)
     library_roots.py   # Multiple ROM directories: LibraryRoot CRUD, per-dir console mapping,
                        #   the shared iter_rom_files walk, download_target, primary seeding/backfill
+    romm.py            # RomM scan hook: coalesced "rescan this platform" after a ROM is filed/moved/deleted
     title_utils.py     # Search query generation + result relevance (search == hunt)
     sources/           # ROM download sources
     cover_sources/     # Cover art sources

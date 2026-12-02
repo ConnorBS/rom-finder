@@ -40,6 +40,14 @@ def set_setting(session: Session, key: str, value: str) -> None:
     session.add(s)
 
 
+def _romm_status_ctx(session: Session) -> dict:
+    try:
+        from app.services.romm import romm_status
+        return romm_status(session)
+    except Exception:
+        return {}
+
+
 def _chd_status_ctx(session: Session) -> dict:
     """CHD-format-check status for the Settings panel (DB-only; safe if the service errors)."""
     try:
@@ -88,6 +96,10 @@ async def settings_page(request: Request, session: Session = Depends(get_session
         "ra_autodiscover_last_checked": get_setting(session, "ra_autodiscover_last_checked", ""),
         "chd_format_check_enabled": get_setting(session, "chd_format_check_enabled", "false"),
         "chd_status": _chd_status_ctx(session),
+        "romm_enabled": get_setting(session, "romm_enabled", "false"),
+        "romm_url": get_setting(session, "romm_url"),
+        "romm_api_token": get_setting(session, "romm_api_token"),
+        "romm_status": _romm_status_ctx(session),
     }
     all_srcs = source_registry.all_sources()
     src_enabled = {
@@ -188,7 +200,11 @@ async def save_settings(
     saves_dir: str = Form(default=""),
     ra_username: str = Form(default=""),
     ra_api_key: str = Form(default=""),
+    romm_url: str = Form(default=""),
+    romm_api_token: str = Form(default=""),
 ):
+    set_setting(session, "romm_url", romm_url.strip().rstrip("/"))
+    set_setting(session, "romm_api_token", romm_api_token.strip())
     set_setting(session, "download_dir", download_dir)
     # The ROMs-directory field edits the PRIMARY library root's path — keep them in sync.
     from app.services import library_roots
@@ -213,7 +229,7 @@ async def save_settings(
     set_setting(session, "verbose_logging", verbose_logging)
 
     # Review directory toggle + per-directory read-only toggles + autodiscover enable flag
-    for key in ("use_review_dir", "download_dir_readonly", "check_dir_readonly", "covers_dir_readonly", "ra_autodiscover_enabled", "chd_format_check_enabled"):
+    for key in ("use_review_dir", "download_dir_readonly", "check_dir_readonly", "covers_dir_readonly", "ra_autodiscover_enabled", "chd_format_check_enabled", "romm_enabled"):
         set_setting(session, key, "true" if form_data.get(key) == "true" else "false")
 
     # ROM source toggles

@@ -66,6 +66,8 @@ async def lifespan(app: FastAPI):
     reaped = reap_orphaned_hunt_downloads()
     if reaped:
         applog.info("system", f"Reaped {reaped} orphaned hunt download card(s) at startup")
+    from app.services import romm
+    romm.bind_loop(asyncio.get_running_loop())
     from app.services.scheduler import scheduler_loop
     sched_task = asyncio.create_task(scheduler_loop())
     yield

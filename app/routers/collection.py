@@ -449,10 +449,12 @@ async def bulk_scan(session: Session = Depends(get_session)):
     cue_cache: dict[str, bool] = {}
     added = 0
     scanned = 0
+    new_paths: list[str] = []
     for root, system, title, fname, fpath in library_roots.iter_rom_files(roots, cue_cache):
         scanned += 1
         if fpath in existing_paths:
             continue
+        new_paths.append(fpath)
         session.add(LibraryEntry(
             game_title=title, system=system, file_name=fname, file_path=fpath,
             file_size=Path(fpath).stat().st_size, root_id=root.id,
@@ -522,6 +524,8 @@ async def bulk_scan(session: Session = Depends(get_session)):
             flagged += 1
 
     session.commit()
+    from app.services import romm
+    romm.request_scan_for_paths(new_paths)
     if added or restored:
         from app.services.duplicates import recompute_duplicates
         recompute_duplicates(session)
@@ -582,6 +586,10 @@ def _delete_rom_file(session: Session, e: LibraryEntry) -> tuple[bool, str, int]
                     removed += 1
     except OSError as exc:
         return False, f"Could not delete file: {exc}", removed
+    finally:
+        if removed:
+            from app.services import romm
+            romm.request_scan_for_path(str(p))   # no-op for a path outside every library root
     return True, "", removed
 
 
@@ -663,6 +671,8 @@ async def _relocate(library_id: int, dest_root_id: int) -> tuple[bool, str]:
             session.add(e)
             session.commit()
     applog.log_action("library_move", {"game": game_title, "dest": str(dest), "root_id": dest_root_id})
+    from app.services import romm
+    romm.request_scan_for_paths([str(src), str(dest)])
     return True, ""
 
 

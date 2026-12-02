@@ -299,6 +299,9 @@ async def _ingest(ext_id: int, st: dict) -> str:
         ext.updated_at = datetime.utcnow()
         session.add(ext)
         session.commit()
+    if not use_review:
+        from app.services import romm
+        romm.request_scan_for_path(str(rom_path))   # staged straight into the library
     applog.info("hunt", f"External verified: {rom_path.name} [{file_hash}]", {"wanted_id": wanted_id})
     return "verified"
 

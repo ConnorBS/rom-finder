@@ -90,6 +90,8 @@ async def run_scan() -> dict:
 
     added = len(new_ids)
     applog.info("scheduler", f"Scan: {added} new ROMs — hashing + covers + RA verify")
+    from app.services import romm
+    romm.request_scan_for_paths([f[3] for f in new_files])
 
     # --- Step 3: hash each new entry ---
     # Hash with no session held across the await, committing each result on its own —
