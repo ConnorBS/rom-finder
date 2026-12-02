@@ -270,6 +270,9 @@ async def scan_rom_folder(session: Session = Depends(get_session)):
             '<span class="text-yellow-400 text-xs">No ROMs directory configured. Set it in Settings first.</span>'
         )
 
+    # Files renamed/moved outside the app keep their entry (and hash) instead of re-importing.
+    library_roots.reconcile_moved(session, roots)
+
     existing_paths = set(
         session.exec(select(LibraryEntry.file_path)).all()
     )
