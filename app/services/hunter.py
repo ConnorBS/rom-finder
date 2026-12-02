@@ -607,6 +607,9 @@ async def auto_hunt(wanted_id: int) -> None:
                                 root_id=target_root_id,
                             ))
                         session.commit()
+                    if not use_review:
+                        from app.services import romm
+                        romm.request_scan(system_folder)   # filed straight into the library
 
                     applog.info("hunt", f"Verified: {final_path.name} [{file_hash}]", {
                         "wanted_id": wanted_id, "source": src.source_id, "attempts": tried,

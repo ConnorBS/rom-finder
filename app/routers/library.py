@@ -275,6 +275,7 @@ async def scan_rom_folder(session: Session = Depends(get_session)):
     )
 
     added = 0
+    new_paths: list[str] = []
     cue_cache: dict[str, bool] = {}
     for root, system, title, fname, fpath in library_roots.iter_rom_files(roots, cue_cache):
         if fpath in existing_paths:
@@ -288,10 +289,13 @@ async def scan_rom_folder(session: Session = Depends(get_session)):
         )
         session.add(entry)
         existing_paths.add(fpath)
+        new_paths.append(fpath)
         added += 1
 
     session.commit()
     applog.log_action("library_scan", {"roots": len(roots), "added": added})
+    from app.services import romm
+    romm.request_scan_for_paths(new_paths)
 
     if added:
         return HTMLResponse(

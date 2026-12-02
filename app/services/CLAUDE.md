@@ -254,6 +254,40 @@ into another root's console subfolder, updating `file_path`+`root_id`. Fresh ses
 `shutil.move` runs in an executor with NO session held (so the pool isn't drained on a big cross-fs copy,
 mirroring `_do_approve_move`). Refused on a read-only source/dest or a name conflict at the destination.
 
+## RomM scan hook (`romm.py`)
+
+Tells a RomM server (5.4+) to rescan the platform(s) whose folder rom-finder just changed. Gated on
+`romm_enabled` + `romm_url` + `romm_api_token`; off/unconfigured = an immediate no-op (no HTTP, no log).
+
+- **API** — `request_scan(folder)` / `request_scans(folders)` take the **console folder as it is on disk**
+  inside a root (the name RomM sees — NOT the internal system name). `request_scan_for_path(s)(paths)`
+  derive it: the top-level folder under the owning `LibraryRoot` (`library_roots.root_for_path`), so a
+  path outside every root (a file still staged in `check_dir`) is silently ignored. All are sync, safe to
+  call from async code, and **never raise** (a RomM outage must not fail a download or a move).
+- **Coalescing** — each call re-arms ONE `loop.call_later(QUIET_SECONDS=60)` timer; when it fires,
+  `flush()` sends one request covering every folder queued in the burst (deduped case-insensitively).
+  `MAX_WAIT_SECONDS` (600) caps a never-quiet burst. The queue is in-memory: a restart inside the quiet
+  window drops that scan (the next change, or RomM's own scheduled scan, catches up).
+- **Wire contract** (from RomM's OpenAPI): `GET {url}/api/platforms` → match `fs_slug` to the folder →
+  `POST {url}/api/tasks/scan` with `{"type": "quick", "platforms": [ids]}`. A folder with no RomM platform
+  yet has no id, so it's covered by a second `{"type": "new_platforms"}` scan. Both carry
+  `Authorization: Bearer <token>` — a RomM **client token** needing the `tasks.run` + `platforms.read` scopes.
+  `ScanPayload` also has a `platform_fs_slugs` field, deliberately unused: the spec doesn't document its
+  semantics, ids are unambiguous.
+- **State** — `_record` stamps `romm_last_request` / `romm_last_result` (`ok`/`error`) / `romm_last_error`;
+  `romm_status(session)` backs `/api/status.romm` + the Settings panel (never returns the token). Failures
+  log as `applog.warning` category `romm` (not `error`, so an optional integration being down doesn't trip
+  `recent_errors`).
+- **Call sites** (add one wherever a ROM file newly lands in / leaves a root): `downloads._do_approve_move`
+  (approval is when a review-staged file reaches the library) + `_run_download`, `hunter.auto_hunt` and
+  `external_hunt._ingest` (those three only when `use_review_dir` is off — otherwise the file is still in
+  `check_dir`), `collection._relocate` (source + destination folders; single and bulk move),
+  `collection._delete_rom_file` (single and bulk delete-with-file), and the three scan importers
+  (`collection.bulk_scan`, `library /scan`, `scheduler.run_scan`) for newly imported files.
+  Not hooked: entry-only deletes (disk unchanged), rejecting a staged download, scan "missing" flags, and
+  the in-place CHD re-encode.
+- Tests: `tests/test_romm.py` (httpx mocked with `httpx.MockTransport`).
+
 ## ROM Sources (`sources/`)
 
 Each source extends `BaseSource`:

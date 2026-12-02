@@ -318,6 +318,9 @@ async def _do_approve_move(download_id: int) -> bool:
             })
             session.delete(download)
             session.commit()
+            if existing is None:
+                from app.services import romm
+                romm.request_scan(folder_name)   # a new file landed in the library
             return True
         except Exception as exc:
             session.rollback()
@@ -626,3 +629,6 @@ async def _run_download(download_id: int) -> None:
         download.updated_at = datetime.utcnow()
         session.add(download)
         session.commit()
+        if download.status == DownloadStatus.completed:
+            from app.services import romm
+            romm.request_scan(folder_name)   # filed straight into the library (no review dir)

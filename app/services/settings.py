@@ -103,6 +103,15 @@ DEFAULT_SETTINGS: dict[str, str] = {
     # Manual refresh only (full re-pull + replace, to absorb retroactive RA changes).
     "ra_dashboard_last_sync": "",
     "ra_dashboard_window_days": "60",
+    # RomM scan hook (services/romm.py) — after a ROM is filed/moved/deleted, ask the
+    # RomM server to rescan that platform. Off by default; needs URL + a client token
+    # with the tasks.run + platforms.read scopes. romm_last_* are stamped by the hook.
+    "romm_enabled": "false",
+    "romm_url": "",
+    "romm_api_token": "",
+    "romm_last_request": "",
+    "romm_last_result": "",
+    "romm_last_error": "",
     # Hash-aware subset cache (services/subsets.py) — last RA-backed refresh.
     "subset_cache_last_sync": "",
 }
