@@ -162,6 +162,145 @@ def iter_rom_files(
                 yield root, system, _rom_title(f), f.name, str(f)
 
 
+# --- Relinking files that moved outside the app ----------------------------
+
+def _size(path: str) -> int:
+    try:
+        return Path(path).stat().st_size
+    except OSError:
+        return -1
+
+
+def _same_file(old: LibraryEntry, size: int, other_hash: Optional[str] = None) -> bool:
+    """Could the on-disk file of `size` be the one `old` tracked? Name already matched;
+    a recorded size must match, and two known hashes must agree."""
+    if size < 0:
+        return False
+    if old.file_size and old.file_size != size:
+        return False
+    if old.file_hash and other_hash and old.file_hash != other_hash:
+        return False
+    return True
+
+
+def reconcile_moved(session: Session, roots: list[LibraryRoot]) -> dict:
+    """Recognise ROMs that were renamed/moved on disk OUTSIDE the app (a console folder
+    renamed, files shifted between drives by hand) instead of importing them as new and
+    re-hashing them. Called at the top of every scan path. Two passes, both keyed on
+    file name + size:
+
+    1. **merge** — an earlier scan already imported the moved file as a NEW entry: there
+       is an old entry whose file is gone and a newer entry, same name, whose file exists.
+       Keep the old one (it carries the hash, RA match, awards and cover), point it at the
+       new path, delete the newer twin.
+    2. **relink** — an untracked file on disk has the same name + size as exactly one
+       entry whose file is gone: update that entry's path in place.
+
+    Ambiguous cases (several gone entries could match, sizes differ, hashes disagree) are
+    left alone and fall through to the normal import. Returns {"merged": n, "relinked": n}.
+    """
+    from collections import defaultdict
+
+    merged = relinked = 0
+
+    # --- 1. merge re-imported twins ------------------------------------------
+    by_name: dict[str, list[LibraryEntry]] = defaultdict(list)
+    for e in session.exec(select(LibraryEntry)).all():
+        by_name[e.file_name].append(e)
+    exists_cache: dict[str, bool] = {}
+
+    def _exists(path: str) -> bool:
+        if path not in exists_cache:
+            exists_cache[path] = Path(path).exists()
+        return exists_cache[path]
+
+    for name, group in by_name.items():
+        if len(group) < 2:
+            continue
+        gone = [e for e in group if not _exists(e.file_path)]
+        present = [e for e in group if _exists(e.file_path)]
+        if not gone or not present:
+            continue
+        for old in sorted(gone, key=lambda e: e.id or 0):
+            twins = [p for p in present
+                     if (p.id or 0) > (old.id or 0)
+                     and _same_file(old, _size(p.file_path), p.file_hash)]
+            if len(twins) != 1:
+                continue
+            twin = twins[0]
+            # More than one gone entry could claim this twin → ambiguous, skip.
+            claimants = [g for g in gone
+                         if (twin.id or 0) > (g.id or 0)
+                         and _same_file(g, _size(twin.file_path), twin.file_hash)]
+            if len(claimants) != 1:
+                continue
+            new_path, new_root, new_size = twin.file_path, twin.root_id, _size(twin.file_path)
+            new_hash, new_hashed_at = twin.file_hash, getattr(twin, "hashed_at", None)
+            present.remove(twin)
+            session.delete(twin)
+            session.flush()                  # free the unique file_path before reusing it
+            old.file_path = new_path
+            old.root_id = new_root
+            old.file_size = new_size
+            old.missing = False
+            old.missing_at = None
+            if not old.file_hash and new_hash:
+                old.file_hash = new_hash
+                old.hashed_at = new_hashed_at
+            session.add(old)
+            exists_cache[new_path] = True
+            merged += 1
+    if merged:
+        session.commit()
+
+    # --- 2. relink untracked files to their gone entry -----------------------
+    tracked = set(session.exec(select(LibraryEntry.file_path)).all())
+    untracked: list[tuple[str, str, Optional[int]]] = []
+    for root, _system, _title, fname, fpath in iter_rom_files(roots):
+        if fpath not in tracked:
+            untracked.append((fname, fpath, root.id))
+    if untracked:
+        names = sorted({u[0] for u in untracked})
+        gone_by_name: dict[str, list[LibraryEntry]] = defaultdict(list)
+        for i in range(0, len(names), 400):
+            chunk = names[i:i + 400]
+            for e in session.exec(
+                select(LibraryEntry).where(LibraryEntry.file_name.in_(chunk))
+            ).all():
+                if not _exists(e.file_path):
+                    gone_by_name[e.file_name].append(e)
+        files_by_name: dict[str, list[tuple[str, Optional[int]]]] = defaultdict(list)
+        for fname, fpath, root_id in untracked:
+            files_by_name[fname].append((fpath, root_id))
+        for fname, files in files_by_name.items():
+            pool = gone_by_name.get(fname) or []
+            if not pool:
+                continue
+            for fpath, root_id in files:
+                size = _size(fpath)
+                matches = [e for e in pool if _same_file(e, size)]
+                rivals = [f for f in files if _size(f[0]) == size]
+                if len(matches) != 1 or len(rivals) != 1:
+                    continue                 # ambiguous → normal import
+                e = matches[0]
+                pool.remove(e)
+                e.file_path = fpath
+                e.root_id = root_id
+                e.file_size = size
+                e.missing = False
+                e.missing_at = None
+                session.add(e)
+                relinked += 1
+        if relinked:
+            session.commit()
+
+    if merged or relinked:
+        from app.services import logger as applog
+        applog.info("library", f"Recognised moved ROMs: {relinked} relinked, {merged} duplicate "
+                               f"entries merged (no re-hash)", {"relinked": relinked, "merged": merged})
+    return {"merged": merged, "relinked": relinked}
+
+
 # --- Startup seeding + backfill --------------------------------------------
 
 def ensure_primary_and_backfill(session: Session) -> None:

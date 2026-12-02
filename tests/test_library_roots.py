@@ -168,3 +168,98 @@ def test_move_refused_into_readonly_directory(client, tmp_path):
         e = s.get(LibraryEntry, eid)
     assert e.root_id == ids["A"]    # unchanged
     assert f.exists()               # not moved
+
+
+# --- Files renamed/moved outside the app (reconcile_moved) -----------------
+
+def _root(session, path, primary=True):
+    r = LibraryRoot(label="r", path=str(path), is_primary=primary, folder_map="{}")
+    session.add(r)
+    session.commit()
+    session.refresh(r)
+    return r
+
+
+def _rom(folder, name, data=b"x" * 64):
+    folder.mkdir(parents=True, exist_ok=True)
+    f = folder / name
+    f.write_bytes(data)
+    return f
+
+
+def test_renamed_console_folder_is_relinked_not_reimported(fresh_engine, tmp_path):
+    """Folder renamed on disk: the entry keeps its id + hash and just gets the new path."""
+    new = _rom(tmp_path / "Nintendo Wii", "Game (USA).iso")
+    old_path = str(tmp_path / "Wii" / "Game (USA).iso")          # no longer exists
+    with Session(fresh_engine) as s:
+        root = _root(s, tmp_path)
+        s.add(LibraryEntry(game_title="Game", system="Wii", file_name="Game (USA).iso",
+                           file_path=old_path, root_id=root.id, file_hash="abc",
+                           file_size=64, ra_matched=True, missing=True))
+        s.commit()
+        out = library_roots.reconcile_moved(s, library_roots.get_roots(s))
+    assert out == {"merged": 0, "relinked": 1}
+    with Session(fresh_engine) as s:
+        rows = s.exec(select(LibraryEntry)).all()
+        assert len(rows) == 1
+        e = rows[0]
+        assert e.file_path == str(new) and e.file_hash == "abc" and e.ra_matched
+        assert e.missing is False and e.missing_at is None
+
+
+def test_already_reimported_twin_is_merged_keeping_the_hashed_entry(fresh_engine, tmp_path):
+    """An earlier scan imported the moved file as a new, unhashed entry: fold it back."""
+    new = _rom(tmp_path / "Nintendo Wii", "Game (USA).iso")
+    with Session(fresh_engine) as s:
+        root = _root(s, tmp_path)
+        old = LibraryEntry(game_title="Game", system="Wii", file_name="Game (USA).iso",
+                           file_path=str(tmp_path / "Wii" / "Game (USA).iso"),
+                           root_id=root.id, file_hash="abc", file_size=64, ra_matched=True)
+        s.add(old)
+        s.commit()
+        old_id = old.id
+        s.add(LibraryEntry(game_title="Game", system="Wii", file_name="Game (USA).iso",
+                           file_path=str(new), root_id=root.id))      # the re-import
+        s.commit()
+        out = library_roots.reconcile_moved(s, library_roots.get_roots(s))
+    assert out == {"merged": 1, "relinked": 0}
+    with Session(fresh_engine) as s:
+        rows = s.exec(select(LibraryEntry)).all()
+        assert [r.id for r in rows] == [old_id]
+        assert rows[0].file_path == str(new) and rows[0].file_hash == "abc"
+
+
+def test_reconcile_leaves_ambiguous_and_different_files_alone(fresh_engine, tmp_path):
+    _rom(tmp_path / "A", "Same.iso", b"y" * 10)                  # size differs from the entry
+    _rom(tmp_path / "B", "Twice.iso")
+    with Session(fresh_engine) as s:
+        root = _root(s, tmp_path)
+        s.add(LibraryEntry(game_title="S", system="A", file_name="Same.iso",
+                           file_path=str(tmp_path / "gone" / "Same.iso"),
+                           root_id=root.id, file_hash="h1", file_size=64))
+        for sub in ("gone1", "gone2"):                           # two gone candidates → ambiguous
+            s.add(LibraryEntry(game_title="T", system="B", file_name="Twice.iso",
+                               file_path=str(tmp_path / sub / "Twice.iso"),
+                               root_id=root.id, file_size=64))
+        s.commit()
+        out = library_roots.reconcile_moved(s, library_roots.get_roots(s))
+    assert out == {"merged": 0, "relinked": 0}
+    with Session(fresh_engine) as s:
+        assert len(s.exec(select(LibraryEntry)).all()) == 3
+
+
+def test_twin_with_a_different_hash_is_not_merged(fresh_engine, tmp_path):
+    new = _rom(tmp_path / "X", "Game.iso")
+    with Session(fresh_engine) as s:
+        root = _root(s, tmp_path)
+        s.add(LibraryEntry(game_title="G", system="X", file_name="Game.iso",
+                           file_path=str(tmp_path / "old" / "Game.iso"),
+                           root_id=root.id, file_hash="aaa", file_size=64))
+        s.commit()
+        s.add(LibraryEntry(game_title="G", system="X", file_name="Game.iso",
+                           file_path=str(new), root_id=root.id, file_hash="bbb", file_size=64))
+        s.commit()
+        out = library_roots.reconcile_moved(s, library_roots.get_roots(s))
+    assert out == {"merged": 0, "relinked": 0}
+    with Session(fresh_engine) as s:
+        assert len(s.exec(select(LibraryEntry)).all()) == 2

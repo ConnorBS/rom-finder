@@ -60,6 +60,10 @@ async def run_scan() -> dict:
     if not roots:
         return {"error": "No ROMs directory configured"}
 
+    # Files renamed/moved outside the app keep their entry (and hash) instead of re-importing.
+    with Session(engine) as session:
+        library_roots.reconcile_moved(session, library_roots.get_roots(session))
+
     with Session(engine) as session:
         existing_paths = set(session.exec(select(LibraryEntry.file_path)).all())
 

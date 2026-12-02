@@ -254,6 +254,21 @@ into another root's console subfolder, updating `file_path`+`root_id`. Fresh ses
 `shutil.move` runs in an executor with NO session held (so the pool isn't drained on a big cross-fs copy,
 mirroring `_do_approve_move`). Refused on a read-only source/dest or a name conflict at the destination.
 
+## Moved-file recognition (`library_roots.reconcile_moved`)
+
+Called at the top of all three scan paths (`scheduler.run_scan`, `collection.bulk_scan`, `library /scan`),
+before the untracked-file import. A ROM renamed/moved on disk OUTSIDE the app (console folder renamed,
+files shifted between drives by hand) keeps its `LibraryEntry` — id, hash, RA match, awards, cover — and
+is NOT re-imported or re-hashed. Keyed on **file name + size** (and hash agreement when both are known):
+
+- **relink** — an untracked file matches exactly one entry whose file is gone → its `file_path`/`root_id`
+  are updated in place and `missing` cleared.
+- **merge** — an earlier scan already imported the moved file as a new entry → the older entry is kept and
+  repointed, the newer twin deleted (flush before reuse: `file_path` is unique).
+
+Anything ambiguous (several gone candidates, size mismatch, differing hashes, two same-name same-size
+untracked files) is left to the normal import. Returns `{"merged", "relinked"}` and logs category `library`.
+
 ## RomM scan hook (`romm.py`)
 
 Tells a RomM server (5.4+) to rescan the platform(s) whose folder rom-finder just changed. Gated on

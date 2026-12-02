@@ -442,6 +442,9 @@ async def bulk_scan(session: Session = Depends(get_session)):
         if base.exists() and base.is_dir():
             folders += sum(1 for d in base.iterdir() if d.is_dir())
 
+    # Files renamed/moved outside the app keep their entry (and hash) instead of re-importing.
+    library_roots.reconcile_moved(session, roots)
+
     existing_entries = session.exec(select(LibraryEntry)).all()
     existing_paths = {e.file_path for e in existing_entries}
 
