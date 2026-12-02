@@ -384,4 +384,45 @@ Three daily tasks configured via `/scheduler`:
 
 `scheduler_loop()` wakes every 60s, checks `_should_run()` per enabled task against configured local time. Started as `asyncio.create_task()` in `lifespan`. **The `chdcheck` task is additionally skipped unless `chd_format_check_enabled` is true.**
 
+`scheduler_loop()` is just `sleep(60)` + **`scheduler_tick()`** (one pass, callable from tests).
+
+### Automation window (`automation_window.py`) — leaf
+Optional daily range that **automated** work is confined to. Settings `automation_window_start` /
+`automation_window_end` (local `HH:MM`, same clock as the task times; start inclusive, end exclusive;
+`start > end` crosses midnight). Unset / half-set / malformed / `start == end` → `get_window()` is `None`
+= no restriction (behaviour identical to before the feature). `allowed()` answers "may automated work
+run now?" (fails open); `status(session)` backs `/api/status.automation` + the Scheduler page;
+`now()` is the one clock (tests replace it).
+
+**The rule that keeps manual work unrestricted: the window is applied ONLY in `scheduler_tick()`.**
+Nothing inside a shared function reads the window by itself. The tick (a) starts no daily task while
+closed, and (b) hands each task it starts `should_continue=automation_window.allowed`; the external
+poll gets `ingest_allowed=automation_window.allowed`. Every manual path (`POST /scheduler/run/{id}`,
+`hunter.auto_hunt` from the Hunt buttons / `POST /api/wanted hunt:true`, the collection bulk actions,
+downloads) calls the same functions **without** those arguments, so it can't be deferred or cut short,
+and it shows no notice about the window. **When adding a new automated job, gate it at its call site
+in the tick the same way — never inside the function a button also calls.**
+
+- **Deferred, not dropped**: a task that comes due while closed is not stamped `last_run`, so it is
+  still due and runs on the first tick after the window opens. While a window is configured
+  `_should_run(..., catch_up=True)` also counts **yesterday's** slot — otherwise a 22:00 task with a
+  01:00–06:00 window would stop being due at midnight, before the window opened. (Side effect: with a
+  window set, a never-run task runs at the first open tick rather than waiting for its clock time.)
+- **Closing mid-run**: `should_continue` is asked **before each item** (`run_scan` hash/cover/verify
+  loops, `run_hash_check`, `ra_verify.run_pass`, `chd_format.run_chd_check`, `events.sync_all_auto`).
+  The item in flight finishes; then the run stops, closes its activity batch, returns
+  `{"interrupted": True}` and is **not** stamped, so it resumes next window. The hash/verify/CHD work
+  sets are re-derived from the DB; the scan keeps its unfinished entry ids in `sched_scan_resume_ids`
+  (written before the first hash, so a restart mid-scan resumes too) and the next scan — scheduled or
+  Run now — finishes them. `run_autodiscover` is one unit (a few RA list calls) and is not cut short.
+- **External torrent/usenet poll**: the light part (progress, pack file-selection, stall guard) runs at
+  any hour — skipping it would let a pack download every file and trip the stall guard on reopen. Only
+  the ingest of a **completed** job waits (`_advance` returns `"deferred"`, never "stalled").
+- **Quiet**: no log row per skipped tick. `_note_window_state` writes one info line when the loop first
+  sees the window closed and one when it reopens; an interrupted batch logs its normal info summary
+  with "paused (automation window closed)". Nothing at warning/error.
+- There is **no background auto-hunt of the Wanted pool** today (every `auto_hunt` call is user-started),
+  so nothing there is gated. If one is added, start it from the tick behind `automation_window.allowed()`.
+- Tests: `tests/test_automation_window.py`.
+
 **Run Now behaviour**: `POST /scheduler/run/{task_id}` is synchronous — HTTP response held until task completes (intentional for self-hosted, no proxy timeouts). UI shows spinner via `hx-indicator`; "Last run" timestamp updates via HTMX OOB swap after completion.

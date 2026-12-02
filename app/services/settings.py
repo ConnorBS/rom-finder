@@ -73,6 +73,13 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "sched_autodiscover_enabled": "true",
     "sched_autodiscover_time": "04:00",
     "sched_autodiscover_last_run": "",
+    # Automation window (services/automation_window.py) — optional daily range (local
+    # HH:MM, may cross midnight) that AUTOMATED work is confined to. Both empty = no
+    # restriction. Manual actions are never held back by it.
+    "automation_window_start": "",
+    "automation_window_end": "",
+    # Entries an interrupted scheduled scan still has to hash/cover/verify (JSON id list).
+    "sched_scan_resume_ids": "[]",
     # Resilient bulk RA re-verify (Phase 5)
     "sched_verify_enabled": "true",
     "sched_verify_time": "05:00",

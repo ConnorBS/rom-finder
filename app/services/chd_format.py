@@ -138,11 +138,14 @@ async def convert_chd(path: Path) -> tuple[bool, str]:
         return False, f"convert error: {exc}"
 
 
-async def run_chd_check(convert: bool | None = None) -> dict:
+async def run_chd_check(convert: bool | None = None, should_continue=None) -> dict:
     """Walk every owned `.chd`, stamp `LibraryEntry.chd_codec`, and (when enabled +
     chdman present) re-encode the zstd ones. Gated on the `chd_format_check_enabled`
     opt-in setting. `convert=None` → convert when chdman is available; pass False to
-    flag-only. Fresh session per file write (never held across the chdman await)."""
+    flag-only. Fresh session per file write (never held across the chdman await).
+    `should_continue` (scheduler loop only — automation window) is asked before each
+    file; once False the run stops after the file it is on, is NOT stamped as run, and
+    reports `interrupted` so the task resumes when the window reopens."""
     from app.services import activity as activity_store
 
     with Session(engine) as session:
@@ -167,7 +170,12 @@ async def run_chd_check(convert: bool | None = None) -> dict:
         )
 
     loop = asyncio.get_event_loop()
+    interrupted = False
     for eid, fpath in entries:
+        if should_continue is not None and not should_continue():
+            interrupted = True
+            activity_store.finish(batch_id)
+            break
         p = Path(fpath)
         if not p.exists():
             missing += 1
@@ -201,18 +209,20 @@ async def run_chd_check(convert: bool | None = None) -> dict:
                 session.commit()
         activity_store.complete_entry(batch_id, eid)
 
-    with Session(engine) as session:
-        app_settings.set(session, "sched_chdcheck_last_run", __import__("datetime").datetime.utcnow().isoformat())
+    if not interrupted:
+        with Session(engine) as session:
+            app_settings.set(session, "sched_chdcheck_last_run", __import__("datetime").datetime.utcnow().isoformat())
 
     still_bad = flagged - converted
     applog.info(
         "library",
-        f"CHD format check: {checked} checked, {flagged} on zstd, "
+        f"CHD format check{' paused (automation window closed)' if interrupted else ''}: {checked} checked, {flagged} on zstd, "
         f"{converted} re-encoded, {failed} failed, {still_bad} still need fixing"
         + ("" if chdman_ok else " (chdman unavailable — flag-only)"),
     )
     return {
         "status": "ok",
+        "interrupted": interrupted,
         "checked": checked,
         "flagged": flagged,
         "converted": converted,

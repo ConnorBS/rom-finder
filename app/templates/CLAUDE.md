@@ -167,6 +167,15 @@ Per-card "↻" hover button on collection and wanted cards.
 - Spinner via `hx-indicator` + button disabled while running
 - "Last run" timestamp updates via `hx-swap-oob` — no page reload needed
 
+## Scheduler "Automation window" card
+
+Below the task list, inside the same `hx-post="/scheduler/save"` form: two `type="time"` inputs
+(`automation_window_start` / `automation_window_end`), a one-line explanation, and a muted state text
+(`#automation-window-state`: "No restriction" / "Open now — closes HH:MM" / "Waiting — opens HH:MM")
+from the `automation` context (`automation_window.status`). `save_schedule` accepts both times or
+neither; half a pair returns a red message and saves nothing. This is the only place the window is
+shown — no page displays a banner or toast about it, and manual buttons behave the same at any hour.
+
 ## Docker Path Note
 
 ROM file paths are stored as they appear **inside the container**. DB and covers persist at `/mnt/ssd_cache/appdata/rom-finder/` via Docker volume. Never store host-side paths in the DB.

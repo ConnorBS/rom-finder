@@ -133,29 +133,37 @@ def _gs_save_path(client) -> str:
     return getattr(client, "qbit_save_path", "") or ""
 
 
-async def poll_active() -> dict:
+async def poll_active(ingest_allowed=None) -> dict:
     """One pass over all non-terminal external jobs: advance file-selection,
-    update progress, ingest completed ones, fail stalled ones."""
+    update progress, ingest completed ones, fail stalled ones.
+
+    `ingest_allowed` (the scheduler passes `automation_window.allowed`) is asked
+    before each completed job's ingest — the heavy part: move + hash + RA verify.
+    When it says no, the finished job is left as-is (never failed as stalled) and is
+    ingested by the first poll after the window opens. Progress, pack file-selection
+    and the stall guard for unfinished jobs are light and run at any hour."""
     with Session(engine) as session:
         active = session.exec(
             select(ExternalDownload).where(ExternalDownload.status.in_(_NON_TERMINAL))
         ).all()
         active_ids = [e.id for e in active]
         stall_min = int(_gs(session, "external_download_stall_minutes", "120") or "120")
-    counts = {"active": len(active_ids), "completed": 0, "failed": 0}
+    counts = {"active": len(active_ids), "completed": 0, "failed": 0, "deferred": 0}
     for ext_id in active_ids:
         try:
-            res = await _advance(ext_id, stall_min)
+            res = await _advance(ext_id, stall_min, ingest_allowed)
             if res == "verified":
                 counts["completed"] += 1
             elif res == "failed":
                 counts["failed"] += 1
+            elif res == "deferred":
+                counts["deferred"] += 1
         except Exception as exc:
             applog.error("hunt", f"External poll error (ext {ext_id}): {exc}")
     return counts
 
 
-async def _advance(ext_id: int, stall_min: int) -> str:
+async def _advance(ext_id: int, stall_min: int, ingest_allowed=None) -> str:
     with Session(engine) as session:
         ext = session.get(ExternalDownload, ext_id)
         if not ext or ext.status not in _NON_TERMINAL:
@@ -192,6 +200,8 @@ async def _advance(ext_id: int, stall_min: int) -> str:
     _touch(ext_id, "downloading", st.get("progress", 0.0))
 
     if st.get("completed"):
+        if ingest_allowed is not None and not ingest_allowed():
+            return "deferred"        # download done; ingest waits for the window
         return await _ingest(ext_id, st)
 
     if stale:

@@ -667,6 +667,13 @@ async def api_status(session: Session = Depends(get_session)):
     except Exception as e:
         status["scheduler"] = {"error": str(e)}
 
+    # Automation window — the daily range scheduled work is confined to (if set).
+    try:
+        from app.services import automation_window
+        status["automation"] = automation_window.status(session)
+    except Exception as e:
+        status["automation"] = {"error": str(e)}
+
     # Resumable verify state (keys land in Phase 5; default gracefully until then).
     status["verify"] = {
         "in_progress": _get_setting(session, "ra_verify_in_progress", "false") == "true",
