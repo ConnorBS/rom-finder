@@ -43,8 +43,14 @@ def _is_paused() -> str:
         return ""
 
 
-async def run_pass(max_entries: int | None = None, stale_days: int = 7) -> dict:
-    """Run one resumable verify pass. Returns a summary dict."""
+async def run_pass(max_entries: int | None = None, stale_days: int = 7,
+                   should_continue=None) -> dict:
+    """Run one resumable verify pass. Returns a summary dict.
+
+    `should_continue` is passed only by the scheduler loop (automation window): asked
+    before each lookup; once False the pass stops and reports `interrupted`. The work
+    set is re-derived from the DB each pass, so the remainder is picked up next time.
+    A manual run passes nothing and is never cut short."""
     paused = _is_paused()
     if paused:
         return {"status": "paused", "paused_until": paused, "checked": 0}
@@ -79,8 +85,12 @@ async def run_pass(max_entries: int | None = None, stale_days: int = 7) -> dict:
     checked = matched = 0
     matched_ids: list[int] = []
     hit_rate_limit = False
+    interrupted = False
     try:
         for eid, file_hash in snapshot:
+            if should_continue is not None and not should_continue():
+                interrupted = True
+                break
             if not file_hash:
                 activity_store.increment("ra-verify-batch")
                 continue
@@ -131,7 +141,8 @@ async def run_pass(max_entries: int | None = None, stale_days: int = 7) -> dict:
     with Session(engine) as s:
         remaining = len(repository.library_pending_ra_check(s, stale_days=stale_days,
                                                              exclude_systems=RA_UNSUPPORTED_SYSTEMS))
-    applog.info("hash", f"RA re-verify pass: checked {checked}, matched {matched}, {remaining} pending",
+    applog.info("hash", f"RA re-verify pass{' paused (automation window closed)' if interrupted else ''}: "
+                        f"checked {checked}, matched {matched}, {remaining} pending",
                 {"checked": checked, "matched": matched, "remaining": remaining, "rate_limited": hit_rate_limit})
     # Determine subsets for the games just matched (scoped — cheap; the full sweep
     # that catches newly-published subsets rides autodiscover).
@@ -141,5 +152,8 @@ async def run_pass(max_entries: int | None = None, stale_days: int = 7) -> dict:
             await refresh_subset_cache(game_ids=list(set(matched_ids)))
         except Exception as exc:
             applog.warning("hash", f"Subset cache refresh after verify failed: {exc}")
-    return {"status": "rate_limited" if hit_rate_limit else "ok",
-            "checked": checked, "matched": matched, "remaining": remaining}
+    result = {"status": "rate_limited" if hit_rate_limit else "ok",
+              "checked": checked, "matched": matched, "remaining": remaining}
+    if interrupted:
+        result["interrupted"] = True
+    return result

@@ -266,9 +266,11 @@ async def sync_event(
     return stats
 
 
-async def sync_all_auto() -> dict:
+async def sync_all_auto(should_continue=None) -> dict:
     """Nightly: re-check every auto-sync RA event for new achievements. One RA call
-    per event (rate-limited globally to 2 req/s), so it never floods the server."""
+    per event (rate-limited globally to 2 req/s), so it never floods the server.
+    `should_continue` (scheduler loop only — automation window) is asked before each
+    event; once False the pass stops and reports `interrupted`."""
     with Session(engine) as s:
         jobs = [
             (e.ra_game_id, e.name, e.include_completed, e.deadline)
@@ -277,7 +279,11 @@ async def sync_all_auto() -> dict:
             ).all()
         ]
     created = 0
+    interrupted = False
     for ra_game_id, name, include_completed, deadline in jobs:
+        if should_continue is not None and not should_continue():
+            interrupted = True
+            break
         res = await sync_event(ra_game_id, event_name=name, deadline=deadline,
                                include_completed=include_completed, auto_sync=True)
         created += res.get("created", 0)
@@ -285,4 +291,7 @@ async def sync_all_auto() -> dict:
         await enrich_source_games(ra_game_id)
     if created:
         applog.info("scheduler", "Event sync added new achievement goals", {"events": len(jobs), "created": created})
-    return {"events": len(jobs), "created": created}
+    result = {"events": len(jobs), "created": created}
+    if interrupted:
+        result["interrupted"] = True
+    return result

@@ -7,6 +7,7 @@ from sqlmodel import Session
 from app.db.database import get_session
 from app.db.models import AppSetting
 from app.services import logger as applog
+from app.services import automation_window
 
 router = APIRouter(prefix="/scheduler")
 templates = Jinja2Templates(directory="app/templates")
@@ -87,13 +88,24 @@ def _task_list(session: Session) -> list[dict]:
 async def scheduler_page(request: Request, session: Session = Depends(get_session)):
     applog.log_navigation("scheduler")
     return templates.TemplateResponse(
-        request, "scheduler.html", {"tasks": _task_list(session)}
+        request, "scheduler.html",
+        {"tasks": _task_list(session), "automation": automation_window.status(session)},
     )
 
 
 @router.post("/save", response_class=HTMLResponse)
 async def save_schedule(request: Request, session: Session = Depends(get_session)):
     form = await request.form()
+    # Automation window: both times or neither. Checked first so a bad pair saves nothing.
+    win_start = str(form.get(automation_window.START_KEY, "")).strip()
+    win_end = str(form.get(automation_window.END_KEY, "")).strip()
+    if win_start or win_end:
+        if automation_window.parse_hhmm(win_start) is None or automation_window.parse_hhmm(win_end) is None:
+            return HTMLResponse(
+                '<span class="text-red-400 text-xs">&#10007; The automation window needs both a start '
+                'and an end time (or leave both empty). Nothing was saved.</span>')
+    _set(session, automation_window.START_KEY, win_start[:5])
+    _set(session, automation_window.END_KEY, win_end[:5])
     for tid in ("scan", "hash", "autodiscover", "verify", "eventsync", "chdcheck"):
         _set(session, f"sched_{tid}_enabled", "true" if form.get(f"sched_{tid}_enabled") == "true" else "false")
         time_val = str(form.get(f"sched_{tid}_time", "04:00")).strip() or "04:00"
