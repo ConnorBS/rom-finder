@@ -20,6 +20,7 @@ from app.services.ra_client import DEFAULT_FOLDER_MAP
 from app.services import logger as applog
 from app.services import extension_loader
 from app.services import settings as app_settings
+from app.services import romm
 from app.services.rahasher import rahasher_status
 
 router = APIRouter(prefix="/settings")
@@ -203,7 +204,7 @@ async def save_settings(
     romm_url: str = Form(default=""),
     romm_api_token: str = Form(default=""),
 ):
-    set_setting(session, "romm_url", romm_url.strip().rstrip("/"))
+    set_setting(session, "romm_url", romm.normalize_url(romm_url))
     set_setting(session, "romm_api_token", romm_api_token.strip())
     set_setting(session, "download_dir", download_dir)
     # The ROMs-directory field edits the PRIMARY library root's path — keep them in sync.

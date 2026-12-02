@@ -39,6 +39,7 @@ def fake_romm(monkeypatch):
     romm._pending.clear()
     romm._first_pending_at = None
     romm._timer = None
+    romm._busy_retries = 0
     yield calls, state
     romm._pending.clear()
     romm._first_pending_at = None
@@ -279,7 +280,7 @@ def test_status_reports_romm_section(client):
     _configure(engine)
     st = client.get("/api/status").json()["romm"]
     assert st["enabled"] is True and st["configured"] is True
-    assert st["url"] == "http://romm.test:8080/"
+    assert st["url"] == "http://romm.test:8080"   # shown normalized
     assert "rmm_secret" not in json.dumps(st)
 
 
@@ -299,3 +300,60 @@ def test_settings_page_saves_romm_fields(client):
         assert app_settings.get_bool(s, "romm_enabled") is True
         assert app_settings.get(s, "romm_url") == "http://romm.test:8080"
         assert app_settings.get(s, "romm_api_token") == "tok"
+
+
+def test_busy_romm_is_retried_not_dropped(fresh_engine, fake_romm, monkeypatch):
+    """409 = RomM is mid-scan: keep the folders and ask again, then succeed."""
+    calls, state = fake_romm
+    monkeypatch.setattr(romm, "RETRY_SECONDS", 0.2)
+    _configure(fresh_engine)
+    state["scan_status"] = 409
+
+    async def go():
+        romm.request_scan("nes")
+        await asyncio.sleep(0.15)                      # first attempt → 409
+        assert romm._pending == {"nes": "nes"}         # still queued, not dropped
+        with Session(fresh_engine) as s:
+            assert romm.romm_status(s)["last_result"] == "busy"
+        state["scan_status"] = 202                     # RomM's scan finished
+        await asyncio.sleep(0.4)
+    asyncio.run(go())
+
+    assert _scans(calls) == [{"type": "quick", "platforms": [3]}] * 2
+    assert romm._pending == {} and romm._busy_retries == 0
+    with Session(fresh_engine) as s:
+        st = romm.romm_status(s)
+    assert st["last_result"] == "ok" and st["last_error"] is None
+
+
+def test_busy_romm_gives_up_after_max_retries(fresh_engine, fake_romm, monkeypatch):
+    calls, state = fake_romm
+    monkeypatch.setattr(romm, "RETRY_SECONDS", 0.02)
+    monkeypatch.setattr(romm, "MAX_BUSY_RETRIES", 2)
+    _configure(fresh_engine)
+    state["scan_status"] = 409
+    _burst("nes", wait=0.6)
+    assert len(_scans(calls)) == 3                     # first try + 2 retries
+    assert romm._pending == {}
+    with Session(fresh_engine) as s:
+        st = romm.romm_status(s)
+    assert st["last_result"] == "error" and "gave up" in st["last_error"]
+
+
+@pytest.mark.parametrize("typed,stored", [
+    ("romm.example.test", "https://romm.example.test"),
+    ("  romm.example.test/ ", "https://romm.example.test"),
+    ("http://192.168.0.5:8080/", "http://192.168.0.5:8080"),
+    ("https://romm.example.test", "https://romm.example.test"),
+    ("", ""),
+])
+def test_url_without_scheme_defaults_to_https(typed, stored):
+    assert romm.normalize_url(typed) == stored
+
+
+def test_schemeless_stored_url_still_works(fresh_engine, fake_romm):
+    """A URL saved before the scheme default existed must not break the hook."""
+    calls, _ = fake_romm
+    _configure(fresh_engine, url="romm.test")
+    _burst("nes")
+    assert str(calls[0].url) == "https://romm.test/api/platforms"

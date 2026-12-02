@@ -268,6 +268,12 @@ Tells a RomM server (5.4+) to rescan the platform(s) whose folder rom-finder jus
   `flush()` sends one request covering every folder queued in the burst (deduped case-insensitively).
   `MAX_WAIT_SECONDS` (600) caps a never-quiet burst. The queue is in-memory: a restart inside the quiet
   window drops that scan (the next change, or RomM's own scheduled scan, catches up).
+- **RomM busy (409)**: RomM runs one scan at a time and answers `409 Conflict` while one is running
+  (confirmed live on 5.4.1). `flush()` treats that as "ask again", not a failure: the folders go back in
+  the queue and are retried every `RETRY_SECONDS` (5 min) up to `MAX_BUSY_RETRIES` (36, about 3 h);
+  `last_result` reads `busy` meanwhile. Only after the cap does it record an error.
+- **URL**: `normalize_url` trims, drops a trailing slash and defaults to `https://` when no scheme was
+  typed (applied on save and on read, so an older scheme-less value still works).
 - **Wire contract** (from RomM's OpenAPI): `GET {url}/api/platforms` → match `fs_slug` to the folder →
   `POST {url}/api/tasks/scan` with `{"type": "quick", "platforms": [ids]}`. A folder with no RomM platform
   yet has no id, so it's covered by a second `{"type": "new_platforms"}` scan. Both carry
