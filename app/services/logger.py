@@ -11,6 +11,7 @@ import json
 from datetime import datetime
 
 from app.db.models import AppLog
+from app.services import redact
 
 
 def _is_verbose() -> bool:
@@ -37,12 +38,15 @@ def log(
     from sqlmodel import Session
 
     try:
+        # Error text often embeds a request URL, and RA/SAB put the API key in the
+        # query string — scrub before it reaches app_logs (and /api/logs).
+        redact.refresh_if_stale()
         entry = AppLog(
             ts=datetime.utcnow(),
             level=level,
             category=category,
-            message=message,
-            details=json.dumps(details or {}, default=str),
+            message=redact.redact(str(message)),
+            details=redact.redact(json.dumps(details or {}, default=str)),
         )
         with Session(engine) as session:
             session.add(entry)

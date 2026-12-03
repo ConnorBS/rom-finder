@@ -309,6 +309,22 @@ Tells a RomM server (5.4+) to rescan the platform(s) whose folder rom-finder jus
   the in-place CHD re-encode.
 - Tests: `tests/test_romm.py` (httpx mocked with `httpx.MockTransport`).
 
+## Log redaction (`redact.py`) — leaf
+
+Secrets must never be stored in logs. The leak it closes: an HTTP error's text includes the request URL,
+and RA V1 (`?z=user&y=<key>`) and SABnzbd (`apikey=`) carry the key in the query string — 4,500+ RA
+verify warnings in `app_logs` held the user's RA key (visible via `/api/logs`). `redact(text)` masks
+(1) secret-named query params (`y`, `apikey`, `api_key`, `key`, `token`, `password`, …), `Bearer …`,
+`X-Api-Key:`/`Authorization:` values, and (2) the **exact values** of every configured secret setting
+(`is_secret_setting`: key names containing api_key/apikey/token/password/secret, extension settings
+included; values < 6 chars ignored). Applied at both sinks: **`logger.log`** (message + serialized
+details JSON — every `applog` call goes through it) and **every stdlib log record** via
+`install_logging_redaction()` (a log-record factory installed first thing in lifespan; also rewrites
+`exc_text` so uvicorn tracebacks are clean). The value cache refreshes at startup, on Settings save, and
+at most every 60s from the applog path. Migration **0029** scrubbed rows written before this existed.
+**Rule:** never log a secret deliberately (e.g. a settings dict) — redaction is the safety net, not the
+plan. Tests: `tests/test_redact.py`.
+
 ## Non-RA game catalog (`game_catalog.py`)
 
 `search_games(query, system, contact="")` looks up games RA doesn't have in **Wikidata** (no key). **Request budget matters** — the first version (parallel searches + a label lookup for every platform of up to 100 hits) got the user rate-limited (429). Now every request goes through `_get`: **serialized** app-wide (per-loop `asyncio.Lock`) and spaced `_MIN_INTERVAL` (0.5s) apart, as Wikimedia asks. Flow:

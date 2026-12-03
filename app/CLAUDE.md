@@ -35,6 +35,7 @@ app/
     library_roots.py   # Multiple ROM directories: LibraryRoot CRUD, per-dir console mapping,
                        #   the shared iter_rom_files walk, download_target, primary seeding/backfill
     romm.py            # RomM scan hook: coalesced "rescan this platform" after a ROM is filed/moved/deleted
+    redact.py          # Masks API keys/tokens in every app_logs write + stdlib log record (leaf)
     title_utils.py     # Search query generation + result relevance (search == hunt)
     sources/           # ROM download sources
     cover_sources/     # Cover art sources

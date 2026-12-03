@@ -19,6 +19,8 @@ from app.routers import games, downloads, library, settings_router, wanted, api,
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    from app.services import redact
+    redact.install_logging_redaction()   # keep API keys out of stdout tracebacks too
     SQLModel.metadata.create_all(engine)
     run_migrations()  # includes 0010 normalize_system_names (the old WiiWii data-fix)
     # Seed default settings if not already present
@@ -27,6 +29,7 @@ async def lifespan(app: FastAPI):
             if not session.get(AppSetting, key):
                 session.add(AppSetting(key=key, value=value))
         session.commit()
+        redact.refresh_secrets()
         # Seed the primary library root from download_dir + backfill LibraryEntry.root_id
         from app.services.library_roots import ensure_primary_and_backfill
         ensure_primary_and_backfill(session)

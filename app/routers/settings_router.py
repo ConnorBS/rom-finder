@@ -281,6 +281,8 @@ async def save_settings(
             extension_loader.configure_extension(ext_id, config)
 
     session.commit()
+    from app.services import redact
+    redact.refresh_secrets()   # a new/changed key is masked in logs from now on
 
     enabled_srcs = [
         src.source_id for src in source_registry.all_sources()

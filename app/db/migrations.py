@@ -272,6 +272,28 @@ def _m_0025_library_root_id(s: Session) -> None:
 
 
 # (version_id, apply_fn) — applied in order, recorded once.
+
+
+def _m_0029_scrub_log_secrets(s: Session) -> None:
+    # Before redaction existed, error text carrying request URLs stored the RA API key
+    # (`?y=…`) and SABnzbd's `apikey=` in app_logs. Scrub rows already written: the
+    # secret-named query params, plus the exact secret values currently configured.
+    from app.services import redact
+    vals = [r[1] for r in s.exec(text("SELECT key, value FROM app_settings")).all()
+            if redact.is_secret_setting(r[0])]
+    redact.set_secrets(vals)
+    like = " OR ".join(f"{col} LIKE :p{i}" for col in ("message", "details")
+                       for i in range(4))
+    params = {"p0": "%=%", "p1": "%Bearer %", "p2": "%pi-key%", "p3": "%uthorization%"}
+    rows = s.exec(text(f"SELECT id, message, details FROM app_logs WHERE {like}"),
+                  params=params).all()
+    for rid, msg, det in rows:
+        new_msg, new_det = redact.redact(msg), redact.redact(det)
+        if new_msg != msg or new_det != det:
+            s.exec(text("UPDATE app_logs SET message = :m, details = :d WHERE id = :i"),
+                   params={"m": new_msg, "d": new_det, "i": rid})
+
+
 MIGRATIONS: list[tuple[str, "callable"]] = [
     ("0001_download_source_id", _m_0001),
     ("0002_download_ra_game_id", _m_0002),
@@ -301,6 +323,7 @@ MIGRATIONS: list[tuple[str, "callable"]] = [
     ("0026_goal_custom_display", _m_0026_goal_custom_display),
     ("0027_goalcategory_game", _m_0027_goalcategory_game),
     ("0028_wanted_nullable_ra_id", _m_0028_wanted_nullable_ra_id),
+    ("0029_scrub_log_secrets", _m_0029_scrub_log_secrets),
 ]
 
 
