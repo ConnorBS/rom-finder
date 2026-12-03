@@ -64,7 +64,7 @@ async def search_page(request: Request, session: Session = Depends(get_session))
     return templates.TemplateResponse(
         request, "index.html",
         {
-            "systems": consoles.ra_picker(session),
+            "systems": consoles.picker_names(session),
             "sources": all_srcs,
             "enabled_source_ids": enabled_ids,
         },
@@ -210,6 +210,34 @@ async def ra_search(
     return templates.TemplateResponse(
         request, "partials/ra_game_results.html",
         {"games": games, "query": q, "system_name": system_name, "mode": mode, "error": error},
+    )
+
+
+@router.get("/catalog/search", response_class=HTMLResponse)
+async def catalog_search(
+    request: Request,
+    q: str = Query(default=""),
+    system: str = Query(default=""),
+):
+    """HTMX: search for a game RetroAchievements doesn't have (Switch 2, PS4, PC…) via
+    Wikidata, for the Wanted page's "Not on RA" tab. No DB access and no RA creds
+    needed. Always offers a manual "add as typed" row, so a catalog outage or a
+    missing entry never blocks adding the game."""
+    from app.services import game_catalog
+    q = q.strip()
+    games: list[dict] = []
+    error = None
+    if q and system:
+        try:
+            games = await game_catalog.search_games(q, system)
+        except Exception as exc:
+            error = f"Game catalog (Wikidata) unavailable: {exc}"
+        applog.verbose("search", f"Non-RA game search: \"{q}\" [{system}] → {len(games)} result(s)", {
+            "query": q, "system": system, "results": len(games), "error": error,
+        })
+    return templates.TemplateResponse(
+        request, "partials/catalog_results.html",
+        {"games": games[:30], "query": q, "system": system, "error": error},
     )
 
 

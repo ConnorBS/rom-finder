@@ -72,6 +72,7 @@ async def wanted_page(request: Request, session: Session = Depends(get_session))
         {
             "games": games,
             "systems": consoles.ra_picker(session),
+            "non_ra_systems": consoles.non_ra_picker(session),
             "ra_configured": ra_configured,
             "system_list": system_list,
             "hunting_ids": hunting_ids,
@@ -88,14 +89,25 @@ async def wanted_page(request: Request, session: Session = Depends(get_session))
 async def add_wanted(
     request: Request,
     background_tasks: BackgroundTasks,
-    ra_game_id: int = Form(...),
     game_title: str = Form(...),
     system: str = Form(...),
+    ra_game_id: str = Form(default=""),
     session: Session = Depends(get_session),
 ):
+    """Add a game to Wanted. With an `ra_game_id` it's an RA game (hash-verified hunt);
+    without one it's a game RA doesn't have (Switch 2 etc. — found via /catalog/search
+    or typed by hand), which hunts can only stage unverified for manual approval."""
+    game_title = " ".join(game_title.split())
+    system = system.strip()
+    rid = int(ra_game_id) if ra_game_id.strip().isdigit() and int(ra_game_id) > 0 else None
+    if not game_title or not system:
+        return HTMLResponse('<span class="text-red-400 text-xs">A title and a console are required.</span>')
+    if rid is None:
+        return _add_non_ra(request, background_tasks, game_title[:200], system, session)
+
     # Already in library?
     in_library = session.exec(
-        select(LibraryEntry).where(LibraryEntry.ra_game_id == ra_game_id)
+        select(LibraryEntry).where(LibraryEntry.ra_game_id == rid)
     ).first()
     if in_library:
         return HTMLResponse(
@@ -105,31 +117,71 @@ async def add_wanted(
 
     # Already in Wanted?
     existing = session.exec(
-        select(WantedGame).where(WantedGame.ra_game_id == ra_game_id)
+        select(WantedGame).where(WantedGame.ra_game_id == rid)
     ).first()
     if existing:
         applog.log_action_verbose("add_wanted_duplicate", {
-            "game": game_title, "system": system, "ra_game_id": ra_game_id,
+            "game": game_title, "system": system, "ra_game_id": rid,
         })
         return HTMLResponse(
             f'<span class="text-gray-500 text-xs">Already in Wanted</span>'
             f'<a href="/wanted" class="text-blue-400 text-xs hover:underline ml-2">View ↗</a>'
         )
 
-    game = WantedGame(game_title=game_title, system=system, ra_game_id=ra_game_id)
+    game = WantedGame(game_title=game_title, system=system, ra_game_id=rid)
     session.add(game)
     session.commit()
     session.refresh(game)
     applog.log_action("add_wanted", {
-        "game": game_title, "system": system, "ra_game_id": ra_game_id, "id": game.id,
+        "game": game_title, "system": system, "ra_game_id": rid, "id": game.id,
     })
 
-    background_tasks.add_task(_fetch_cover, game.id, ra_game_id, game_title, system)
+    background_tasks.add_task(_fetch_cover, game.id, rid, game_title, system)
 
     return templates.TemplateResponse(
         request, "partials/wanted_added.html",
         {"game": game},
     )
+
+
+def _add_non_ra(request: Request, background_tasks: BackgroundTasks,
+                game_title: str, system: str, session: Session) -> HTMLResponse:
+    """The no-RA-id branch of add_wanted. Duplicates are keyed on title (any case) +
+    console — the same key as the ux_wanted_nora_title_system index."""
+    from sqlalchemy.exc import IntegrityError
+    from app.db import repository
+
+    known = set(consoles.CONSOLE_BY_NAME) | set(consoles.custom_consoles(session))
+    if system not in known:
+        return HTMLResponse('<span class="text-red-400 text-xs">Unknown console.</span>')
+
+    owned = session.exec(select(LibraryEntry).where(
+        func.lower(LibraryEntry.game_title) == game_title.lower(),
+        LibraryEntry.system == system,
+    )).first()
+    if owned:
+        return HTMLResponse(
+            '<span class="text-yellow-400 text-xs">Already in your library</span>'
+            '<a href="/collection" class="text-blue-400 text-xs hover:underline ml-2">View ↗</a>'
+        )
+    exists_html = ('<span class="text-gray-500 text-xs">Already in Wanted</span>'
+                   '<a href="/wanted" class="text-blue-400 text-xs hover:underline ml-2">View ↗</a>')
+    if repository.wanted_non_ra(session, game_title, system):
+        return HTMLResponse(exists_html)
+
+    game = WantedGame(game_title=game_title, system=system, ra_game_id=None)
+    session.add(game)
+    try:
+        session.commit()
+    except IntegrityError:   # a concurrent add of the same game won the race
+        session.rollback()
+        return HTMLResponse(exists_html)
+    session.refresh(game)
+    applog.log_action("add_wanted", {
+        "game": game_title, "system": system, "ra_game_id": None, "id": game.id, "non_ra": True,
+    })
+    background_tasks.add_task(_fetch_cover, game.id, None, game_title, system)
+    return templates.TemplateResponse(request, "partials/wanted_added.html", {"game": game})
 
 
 @router.post("/import-hub", response_class=HTMLResponse)
@@ -324,7 +376,7 @@ async def wanted_sources(
     error: str | None = None
 
     try:
-        if ra:
+        if ra and wanted.ra_game_id:
             hashes = await ra.get_game_hashes_full(wanted.ra_game_id)
             seen_names: set[str] = set()
             for h in hashes:
@@ -477,7 +529,9 @@ async def start_auto_hunt(
         failed = session.exec(
             select(HuntAttempt)
             .where(HuntAttempt.wanted_game_id == game_id)
-            .where(HuntAttempt.result != "verified")
+            # keep found files (verified, or a non-RA game's unverified find) so a
+            # re-hunt after rejecting one moves on to the next candidate
+            .where(HuntAttempt.result.not_in(("verified", "unverified")))
         ).all()
         for a in failed:
             session.delete(a)
@@ -550,7 +604,7 @@ async def clear_hunt_attempts(
     failed = session.exec(
         select(HuntAttempt)
         .where(HuntAttempt.wanted_game_id == game_id)
-        .where(HuntAttempt.result != "verified")
+        .where(HuntAttempt.result.not_in(("verified", "unverified")))
     ).all()
     for a in failed:
         session.delete(a)
@@ -585,7 +639,7 @@ async def hunt_attempts(
 # Background tasks
 # ---------------------------------------------------------------------------
 
-async def _fetch_cover(wanted_id: int, ra_game_id: int, game_title: str, system: str, batch_id: str = "") -> None:
+async def _fetch_cover(wanted_id: int, ra_game_id: int | None, game_title: str, system: str, batch_id: str = "") -> None:
     """Try each enabled cover source in priority order; save the first image found."""
     import json as _json
     from app.db.database import engine
@@ -648,12 +702,13 @@ async def _fetch_cover(wanted_id: int, ra_game_id: int, game_title: str, system:
 
     try:
         if image_bytes:
-            cover_file = covers_dir / f"{ra_game_id}.png"
+            cover_name = f"{ra_game_id}.png" if ra_game_id else f"wanted_{wanted_id}.png"
+            cover_file = covers_dir / cover_name
             cover_file.write_bytes(image_bytes)
             with SyncSession(engine) as session:
                 game = session.get(WantedGame, wanted_id)
                 if game:
-                    game.cover_path = f"covers/{ra_game_id}.png"
+                    game.cover_path = f"covers/{cover_name}"
                     game.updated_at = datetime.utcnow()
                     session.add(game)
                     session.commit()

@@ -14,7 +14,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
-from sqlmodel import Session, select
+from sqlmodel import Session, select, func
 
 from app.db.models import Download, LibraryEntry, WantedGame, HuntStatus
 
@@ -57,12 +57,29 @@ def library_pending_ra_check(session: Session, stale_days: int = 7, limit: Optio
     return list(session.exec(stmt).all())
 
 
-def mark_wanted_verified(session: Session, ra_game_id: Optional[int]) -> Optional[WantedGame]:
-    """Flip the matching WantedGame to verified. No-op (returns None) when there's
-    no ra_game_id or no matching wanted entry. Caller commits."""
-    if not ra_game_id:
+def wanted_non_ra(session: Session, game_title: str, system: str) -> Optional[WantedGame]:
+    """The non-RA WantedGame (ra_game_id NULL) for this title+console, case-insensitive
+    on the title — the same key as the ux_wanted_nora_title_system index."""
+    if not game_title or not system:
         return None
-    wanted = wanted_by_ra_game_id(session, ra_game_id)
+    return session.exec(
+        select(WantedGame).where(
+            WantedGame.ra_game_id == None,  # noqa: E711
+            func.lower(WantedGame.game_title) == game_title.strip().lower(),
+            WantedGame.system == system,
+        )
+    ).first()
+
+
+def mark_wanted_verified(session: Session, ra_game_id: Optional[int],
+                         game_title: str = "", system: str = "") -> Optional[WantedGame]:
+    """Flip the matching WantedGame to verified. Matched by ra_game_id; a download with
+    no RA id (a non-RA game, e.g. Switch 2) falls back to the non-RA wanted row for its
+    title+system. No-op (returns None) when nothing matches. Caller commits."""
+    if ra_game_id:
+        wanted = wanted_by_ra_game_id(session, ra_game_id)
+    else:
+        wanted = wanted_non_ra(session, game_title, system)
     if wanted and wanted.status != HuntStatus.verified:
         wanted.status = HuntStatus.verified
         wanted.updated_at = datetime.utcnow()

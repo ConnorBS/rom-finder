@@ -6,6 +6,8 @@
       <span class="text-gray-400 font-medium truncate">{{ a.source_id }}</span>
       {% if a.result == 'verified' %}
         <span class="text-green-400 flex-shrink-0">✓ verified</span>
+      {% elif a.result == 'unverified' %}
+        <span class="text-sky-400 flex-shrink-0" title="Not on RA — staged for your review">✓ found (unverified)</span>
       {% elif a.result == 'bad_hash' %}
         <span class="text-red-400/80 flex-shrink-0">✗ bad hash</span>
       {% else %}

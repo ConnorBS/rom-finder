@@ -310,7 +310,8 @@ async def _do_approve_move(download_id: int) -> bool:
             if existing is None:
                 repository.create_library_entry_from_download(
                     session, download, dest_path, root_id=target_root_id)
-            repository.mark_wanted_verified(session, download.ra_game_id)
+            repository.mark_wanted_verified(session, download.ra_game_id,
+                                           download.game_title, download.system)
             applog.log_action("approve_download", {
                 "game": download.game_title, "file": dest_path.name,
                 "system": download.system, "dest": str(dest_path),
@@ -619,7 +620,8 @@ async def _run_download(download_id: int) -> None:
                 repository.create_library_entry_from_download(
                     session, download, rom_path, file_hash=file_hash, root_id=target_root_id
                 )
-                repository.mark_wanted_verified(session, download.ra_game_id)
+                repository.mark_wanted_verified(session, download.ra_game_id,
+                                           download.game_title, download.system)
 
         except Exception as exc:
             applog.log_download(download.game_title, download.file_name, download.source_url, "failed", str(exc))

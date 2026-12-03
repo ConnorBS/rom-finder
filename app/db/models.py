@@ -60,7 +60,11 @@ class WantedGame(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     game_title: str
     system: str
-    ra_game_id: int = Field(index=True)  # (ra_game_id, system) unique — ux_wanted_ra_system (migration 0006)
+    # None = a game RetroAchievements doesn't have (e.g. a Switch 2 title) — can't be
+    # hash-verified; hunts stage it unverified for manual approval. (ra_game_id, system)
+    # unique via ux_wanted_ra_system (0006); non-RA rows unique on (lower(title), system)
+    # via ux_wanted_nora_title_system (0028, which also dropped the NOT NULL).
+    ra_game_id: Optional[int] = Field(default=None, index=True)
     cover_path: str = ""        # relative path under static/, e.g. "covers/1234.png"
     status: HuntStatus = HuntStatus.hunting
     last_hunt_at: Optional[datetime] = None   # when auto-hunt last ran

@@ -247,6 +247,28 @@ def ra_picker(session: Session) -> list[tuple[int, str]]:
     return sorted(pairs, key=lambda x: x[1].lower())
 
 
+def non_ra_picker(session: Session) -> tuple[list[str], list[str]]:
+    """Console names for adding a game RetroAchievements doesn't have, split into
+    (no-RA platforms, RA platforms) from the enabled set. The first group is the usual
+    case (Switch 2, PS4…); the second covers a game missing from RA on a console RA
+    supports. Custom consoles count as no-RA (RA has no console for them)."""
+    enabled = enabled_names(session)
+    ra_names = set(RA_VERIFIABLE.values())
+    no_ra = sorted((n for n in enabled if n not in ra_names), key=str.lower)
+    ra = sorted((n for n in enabled if n in ra_names), key=str.lower)
+    return no_ra, ra
+
+
+def match_names(system: str) -> set[str]:
+    """Cleaned name + aliases of a console, for matching an outside catalog's platform
+    labels (exact, never substring — "Nintendo Switch" must not match "Nintendo Switch 2")."""
+    c = CONSOLE_BY_NAME.get(system)
+    names = {_clean(system)}
+    if c:
+        names |= {_clean(a) for a in c.aliases}
+    return {n for n in names if n}
+
+
 def grouped(session: Session) -> list[tuple[str, list[dict]]]:
     """Catalog grouped by maker (catalog order) for the Settings checklist."""
     enabled = enabled_names(session)

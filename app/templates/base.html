@@ -78,6 +78,13 @@
                 }).then(function () { document.dispatchEvent(new CustomEvent('live:updated')); });
             }
             setInterval(tick, 4000);
+            // An element marked data-live-keep (e.g. the Wanted page's Add panel with its
+            // open state, tab and search results) is left exactly as the user has it.
+            if (window.Idiomorph && Idiomorph.defaults && Idiomorph.defaults.callbacks) {
+                Idiomorph.defaults.callbacks.beforeNodeMorphed = function (oldNode) {
+                    if (oldNode.nodeType === 1 && oldNode.hasAttribute('data-live-keep')) return false;
+                };
+            }
         })();
     </script>
     <style>

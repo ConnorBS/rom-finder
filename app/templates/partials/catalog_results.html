@@ -1,0 +1,52 @@
+{# Non-RA game search results (GET /catalog/search). Each row posts to /wanted/add
+   WITHOUT an ra_game_id → a non-RA wanted game. The manual row is always offered so a
+   catalog gap/outage never blocks adding a game. #}
+{% if not system %}
+<p class="text-gray-500 text-sm">Select a console above to search.</p>
+{% elif not query %}
+<p class="text-gray-600 text-sm">Type a title to search.</p>
+{% else %}
+{% if error %}
+<p class="text-yellow-500 text-xs mb-3">{{ error }} — you can still add the game as typed below.</p>
+{% endif %}
+
+<div class="space-y-2">
+    {% for g in games %}
+    <div class="flex items-center justify-between gap-3 bg-gray-800/60 border border-gray-800 rounded-md px-3 py-2">
+        <div class="min-w-0">
+            <p class="text-gray-200 text-sm truncate">{{ g.title }}{% if g.year %} <span class="text-gray-500">({{ g.year }})</span>{% endif %}</p>
+            <p class="text-gray-500 text-xs truncate" title="{{ g.platforms | join(', ') }}">
+                {{ g.platforms | join(' · ') }}
+                <a href="{{ g.url }}" target="_blank" rel="noopener" class="text-blue-400 hover:underline ml-1">↗</a>
+            </p>
+        </div>
+        <form id="cat-add-{{ loop.index }}" hx-post="/wanted/add" hx-target="#cat-add-{{ loop.index }}"
+              hx-swap="innerHTML" hx-indicator="find button" class="flex-shrink-0">
+            <input type="hidden" name="game_title" value="{{ g.title }}">
+            <input type="hidden" name="system" value="{{ system }}">
+            <button type="submit" class="bg-blue-600 hover:bg-blue-700 text-white text-xs px-3 py-1.5 rounded-md transition-colors">
+                <span class="htmx-label">+ Add to Wanted</span>
+                <span class="htmx-indicator">Adding...</span>
+            </button>
+        </form>
+    </div>
+    {% endfor %}
+
+    {% if not games and not error %}
+    <p class="text-gray-500 text-xs">No {{ system }} games found for "{{ query }}" in the catalog.</p>
+    {% endif %}
+
+    <div class="flex items-center justify-between gap-3 border border-dashed border-gray-700 rounded-md px-3 py-2">
+        <p class="text-gray-400 text-xs min-w-0 truncate">Add <span class="text-gray-200">"{{ query }}"</span> for {{ system }} exactly as typed</p>
+        <form id="cat-add-manual" hx-post="/wanted/add" hx-target="#cat-add-manual"
+              hx-swap="innerHTML" hx-indicator="find button" class="flex-shrink-0">
+            <input type="hidden" name="game_title" value="{{ query }}">
+            <input type="hidden" name="system" value="{{ system }}">
+            <button type="submit" class="bg-gray-700 hover:bg-gray-600 text-gray-100 text-xs px-3 py-1.5 rounded-md transition-colors">
+                <span class="htmx-label">+ Add manually</span>
+                <span class="htmx-indicator">Adding...</span>
+            </button>
+        </form>
+    </div>
+</div>
+{% endif %}

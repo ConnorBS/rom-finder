@@ -47,18 +47,20 @@ def _enabled_client(session: Session):
     return None
 
 
-def _staging_dir(session: Session, system: str) -> Path:
+def _staging_dir(session: Session, system: str, force_review: bool = False) -> Path:
     from app.services import library_roots
-    use_review = _gs(session, "use_review_dir", "true") == "true"
+    use_review = force_review or _gs(session, "use_review_dir", "true") == "true"
     target_base, folder, _ = library_roots.download_target(session, system)
     base = _gs(session, "check_dir", "/rom-check") if use_review else target_base
     return Path(base) / folder
 
 
 async def submit_external(wanted_id: int, ra_stems: set, title_terms: set,
-                          ra_hashes: set, system: str, game_title: str) -> bool:
+                          ra_hashes: set, system: str, game_title: str, strict: bool = False) -> bool:
     """Search the configured client's indexers and submit the best acceptable
-    release. Returns True if a job was submitted (WantedGame → awaiting_external)."""
+    release. Returns True if a job was submitted (WantedGame → awaiting_external).
+    `strict` (a non-RA game, which can't be hash-verified) requires every title word
+    in the release name instead of the usual all-but-one."""
     with Session(engine) as session:
         client = _enabled_client(session)
         if client is None or not getattr(client, "protocols", set()):
@@ -77,6 +79,8 @@ async def submit_external(wanted_id: int, ra_stems: set, title_terms: set,
     cands = []
     for r in releases:
         if not selection.release_is_relevant(r.get("title", ""), title_terms):
+            continue
+        if strict and not all(t in r.get("title", "").lower() for t in title_terms):
             continue
         if r.get("protocol") == "usenet" and selection.looks_like_pack(r.get("title", "")):
             continue
@@ -224,9 +228,11 @@ async def _ingest(ext_id: int, st: dict) -> str:
         game_title = g.game_title if g else ext.release_title
         system = g.system if g else ""
         ra_game_id = g.ra_game_id if g else None
-        use_review = _gs(session, "use_review_dir", "true") == "true"
+        # A game RA doesn't have can't be verified: stage it for manual approval.
+        non_ra = g is not None and g.ra_game_id is None
+        use_review = non_ra or _gs(session, "use_review_dir", "true") == "true"
         ra_user = _gs(session, "ra_username"); ra_key = _gs(session, "ra_api_key")
-        stage_dir = _staging_dir(session, system)
+        stage_dir = _staging_dir(session, system, force_review=non_ra)
         client_save_path = ext.save_path           # read before commit (commit expires attrs)
         ext.status = "verifying"
         ext.updated_at = datetime.utcnow()
@@ -244,7 +250,7 @@ async def _ingest(ext_id: int, st: dict) -> str:
         return await _fail(ext_id, f"hash failed: {exc}", delete_files=False)
 
     matched_id = None
-    if ra_user and ra_key:
+    if ra_user and ra_key and not non_ra:
         try:
             match = await RAClient(ra_user, ra_key).lookup_hash(file_hash)
             matched_id = match.get("ID") if match else None
@@ -257,7 +263,7 @@ async def _ingest(ext_id: int, st: dict) -> str:
 
     with Session(engine) as session:
         ext = session.get(ExternalDownload, ext_id)
-        if verified_id is None:
+        if verified_id is None and not non_ra:
             applog.info("hunt", f"External: bad hash for {game_title} [{file_hash}]", {"wanted_id": wanted_id})
             try:
                 rom_path.unlink(missing_ok=True)
@@ -283,13 +289,14 @@ async def _ingest(ext_id: int, st: dict) -> str:
         d.game_title = game_title; d.system = system
         d.file_name = rom_path.name; d.file_path = str(rom_path)
         d.status = dl_status; d.progress = 1.0
-        d.file_hash = file_hash; d.hash_verified = True
+        d.file_hash = file_hash; d.hash_verified = not non_ra
         d.ra_game_id = verified_id; d.hunt_task_id = None
         d.updated_at = datetime.utcnow()
         session.add(d)
         session.add(HuntAttempt(
             wanted_game_id=wanted_id, source_id=ext.client_id, identifier=ext.indexer,
-            file_name=rom_path.name, source_url="", file_hash=file_hash, result="verified",
+            file_name=rom_path.name, source_url="", file_hash=file_hash,
+            result="unverified" if non_ra else "verified",
         ))
         g = session.get(WantedGame, wanted_id)
         if g:

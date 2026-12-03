@@ -18,6 +18,7 @@ PER_PAGE_CARDS = 50
 PER_PAGE_LIST = 100
 
 from app.db.database import engine, get_session
+from app.db import repository
 from app.db.models import AppSetting, LibraryEntry, LibraryRoot, WantedGame, HuntStatus, RAGameProgress, RAAchievement
 from app.services import logger as applog
 from app.services import cover_sources as cover_source_registry
@@ -775,11 +776,16 @@ async def library_to_wanted(library_id: int, session: Session = Depends(get_sess
     e = session.get(LibraryEntry, library_id)
     if not e:
         return HTMLResponse("")
-    if not e.ra_game_id:
+    if not e.ra_game_id and not is_ra_unsupported(e.system):
         return HTMLResponse(
             '<span class="text-yellow-400 text-xs">No RetroAchievements ID on this entry — can\'t add it to Wanted.</span>'
         )
-    w = session.exec(select(WantedGame).where(WantedGame.ra_game_id == e.ra_game_id)).first()
+    # A platform RA can't verify (Switch, PS4…) re-hunts as a non-RA wanted game,
+    # keyed on title+console instead of an RA id.
+    if e.ra_game_id:
+        w = session.exec(select(WantedGame).where(WantedGame.ra_game_id == e.ra_game_id)).first()
+    else:
+        w = repository.wanted_non_ra(session, e.game_title, e.system)
     if w:
         w.status = HuntStatus.hunting
         w.updated_at = datetime.utcnow()

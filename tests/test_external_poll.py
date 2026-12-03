@@ -183,3 +183,33 @@ def test_pack_file_selection_trims_then_waits(fresh_engine, fake_client, monkeyp
         assert json.loads(ext.target_files) == ["Test Game (USA).nes"]
         assert ext.status in ("metadata", "downloading")   # still in flight
         assert s.get(WantedGame, wid).status == HuntStatus.awaiting_external
+
+
+def test_non_ra_job_ingests_unverified_for_review(fresh_engine, fake_client, monkeypatch):
+    """A game RA doesn't have (ra_game_id None) can't be hash-verified: the completed
+    job is staged in Pending Approval, unverified, with no RA lookup — even with the
+    review dir switched off."""
+    client, tmp_path = fake_client
+    wid, dlid, _ = _seed(tmp_path, accepted=set(), ra_game_id=None)
+    with Session(engine) as s:
+        s.get(AppSetting, "use_review_dir").value = "false"
+        s.commit()
+
+    async def _hash(path, system):
+        return "abc", False
+    monkeypatch.setattr(external_hunt, "ra_hash_or_fallback", _hash)
+
+    class _NoRA:
+        def __init__(self, *a, **k):
+            raise AssertionError("non-RA ingest must not call RetroAchievements")
+    monkeypatch.setattr(external_hunt, "RAClient", _NoRA)
+
+    counts = asyncio.run(external_hunt.poll_active())
+    assert counts["completed"] == 1
+    with Session(engine) as s:
+        d = s.get(Download, dlid)
+        assert d.status == DownloadStatus.pending_approval and d.hash_verified is False
+        assert d.ra_game_id is None
+        assert s.get(WantedGame, wid).status == HuntStatus.verified
+        assert [a.result for a in s.exec(select(HuntAttempt)).all()] == ["unverified"]
+    assert list((tmp_path / "check").rglob("Test Game (USA).nes"))

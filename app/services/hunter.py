@@ -254,6 +254,13 @@ def _owned_accepted_copy(session: Session, accepted_hashes: set[str]):
     ).first()
 
 
+def _names_all_terms(file_name: str, title_terms: set[str]) -> bool:
+    """Every significant title word appears in the file name (the strict match used
+    when a find can't be hash-verified)."""
+    stem = Path(file_name).stem.lower()
+    return bool(title_terms) and all(t in stem for t in title_terms)
+
+
 def _verified_game_id(matched_id, expected_id, file_hash, accepted_hashes) -> int | None:
     """The RA game id this dump verifies as, or None if it doesn't belong to the
     wanted game. Accepts two ways:
@@ -294,7 +301,14 @@ async def auto_hunt(wanted_id: int) -> None:
         from app.services import library_roots
         target_base, system_folder, primary_root_id = library_roots.download_target(session, system)
 
-    if not ra_username or not ra_api_key:
+    # A game RetroAchievements doesn't have (Switch 2 etc.) has no accepted-hash list,
+    # so nothing can be verified: the hunt makes no RA calls, accepts only files naming
+    # EVERY significant title word, and always stages the find in Pending Approval
+    # (unverified) for the user to confirm — never straight into the library.
+    non_ra = ra_game_id is None
+    if non_ra:
+        use_review = True
+    elif not ra_username or not ra_api_key:
         applog.warning("hunt", "Auto-hunt skipped — RA credentials not configured", {"game": game_title})
         return
 
@@ -305,13 +319,13 @@ async def auto_hunt(wanted_id: int) -> None:
     applog.info("hunt", f"Auto-hunt started: {game_title}", {"wanted_id": wanted_id, "system": system})
 
     try:
-        ra = RAClient(ra_username, ra_api_key)
+        ra = None if non_ra else RAClient(ra_username, ra_api_key)
 
         # Fetch RA-accepted hashes and ROM name stems for ranking candidates
         ra_hashes: set[str] = set()
         ra_stems: set[str] = set()
         try:
-            for h in await ra.get_game_hashes_full(ra_game_id):
+            for h in (await ra.get_game_hashes_full(ra_game_id) if ra else []):
                 if h.get("MD5"):
                     ra_hashes.add(h["MD5"].lower())
                 if h.get("Name"):
@@ -375,7 +389,8 @@ async def auto_hunt(wanted_id: int) -> None:
             downloads async and the scheduler poll ingests + RA-verifies it)."""
             try:
                 from app.services.external_hunt import submit_external
-                return await submit_external(wanted_id, ra_stems, title_terms, ra_hashes, system, game_title)
+                return await submit_external(wanted_id, ra_stems, title_terms, ra_hashes, system, game_title,
+                                             strict=non_ra)
             except Exception as exc:
                 applog.warning("hunt", f"External fallback error: {exc}", {"wanted_id": wanted_id})
                 return False
@@ -412,6 +427,10 @@ async def auto_hunt(wanted_id: int) -> None:
                         # title → unrelated game from a loose/collection search.
                         # Always skip (works even when RA stems failed to load).
                         if score == 0:
+                            continue
+                        # Unverifiable: the all-but-one title rule would accept a sibling
+                        # ("Mario Kart 8 Deluxe" for "Mario Kart World"), so demand every word.
+                        if non_ra and not _names_all_terms(fname, title_terms):
                             continue
                         seen_keys.add(key)
                         candidates.append((score, src, identifier, f))
@@ -541,9 +560,11 @@ async def auto_hunt(wanted_id: int) -> None:
 
                 file_hash, _ = await ra_hash_or_fallback(rom_path, system)
 
-                _set_dl_status(DownloadStatus.verifying)
-                match = await ra.lookup_hash(file_hash)
-                matched_id = match.get("ID") if match else None
+                matched_id = None
+                if ra is not None:
+                    _set_dl_status(DownloadStatus.verifying)
+                    match = await ra.lookup_hash(file_hash)
+                    matched_id = match.get("ID") if match else None
                 # Accept when the dump belongs to the EXPECTED game, either way:
                 #  • RA's hash lookup returns the expected id, OR
                 #  • the dump's hash is in the wanted game's OWN accepted-hash list
@@ -554,7 +575,7 @@ async def auto_hunt(wanted_id: int) -> None:
                 # accepted list. A hash matching a DIFFERENT game NOT in that list
                 # (a Solaris ROM during a Kirby hunt) is still the wrong dump.
                 verified_id = _verified_game_id(matched_id, ra_game_id, file_hash, ra_hashes)
-                if verified_id is not None:
+                if verified_id is not None or non_ra:
                     # Move verified file to normal staging dir
                     stage_dir = Path(base_dir) / system_folder
                     stage_dir.mkdir(parents=True, exist_ok=True)
@@ -583,7 +604,7 @@ async def auto_hunt(wanted_id: int) -> None:
                         d.status = dl_status
                         d.progress = 1.0
                         d.file_hash = file_hash
-                        d.hash_verified = True
+                        d.hash_verified = not non_ra
                         d.ra_game_id = matched_ra_id
                         d.hunt_task_id = None  # terminal — no longer a cancellable in-flight hunt row
                         d.updated_at = datetime.utcnow()
@@ -591,7 +612,8 @@ async def auto_hunt(wanted_id: int) -> None:
                         session.add(HuntAttempt(
                             wanted_game_id=wanted_id, source_id=src.source_id,
                             identifier=identifier, file_name=final_path.name,
-                            source_url=source_url, file_hash=file_hash, result="verified",
+                            source_url=source_url, file_hash=file_hash,
+                            result="unverified" if non_ra else "verified",
                         ))
                         g = session.get(WantedGame, wanted_id)
                         if g:
@@ -611,9 +633,10 @@ async def auto_hunt(wanted_id: int) -> None:
                         from app.services import romm
                         romm.request_scan(system_folder)   # filed straight into the library
 
-                    applog.info("hunt", f"Verified: {final_path.name} [{file_hash}]", {
+                    applog.info("hunt", (f"Staged for review (not on RA — unverified): {final_path.name}"
+                                         if non_ra else f"Verified: {final_path.name} [{file_hash}]"), {
                         "wanted_id": wanted_id, "source": src.source_id, "attempts": tried,
-                        "url": source_url,
+                        "url": source_url, "hash": file_hash,
                     })
                     return  # success
 

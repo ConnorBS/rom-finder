@@ -52,6 +52,12 @@ passed by `overview_page`). So the Refresh button no longer needs a manual reloa
 text said "reload when it finishes" — now it auto-updates in ~30s). Escape hatch: `localStorage.liveUpdates = 'off'`. Interval is hardcoded (4s), like
 the 3s tray poll — no Settings toggle (no shared Jinja env to thread one in per route).
 
+**`data-live-keep`**: an element carrying this attribute is skipped by the morph (a global
+`Idiomorph.defaults.callbacks.beforeNodeMorphed` in `base.html` returns false for it), so it
+keeps whatever the user has open. The Wanted page's **Add** and **Import hub** panels use it —
+otherwise adding a game changes the `wanted` scope, and the morph re-applies the server's
+`hidden` class and empty results, closing the panel right after the click.
+
 The detail slide-over, sidebar tray, and mobile indicator live **outside** `#live-content`,
 so a morph never touches them. **Charts**: never morph a chart container — dashboard uses
 reload mode for exactly this reason.
@@ -153,6 +159,16 @@ the card's `event_categories` — scoped to the goal's own event, not a global l
 `<input type=color>` + a `peer-checked` radio **icon picker** (from `goal_icons`), and a SEPARATE
 `hx-encoding="multipart/form-data"` image-upload form (+ "Remove uploaded image"). Single-card
 re-renders (`_render_card`) carry `goal_icons` via `_card_ctx`; the datalists live on the page.
+
+## Wanted page — Add panel tabs (`wanted.html`)
+
+**+ Add Game** is always shown (the Import hub button still needs RA creds). The panel has two
+tabs (`switchAddTab`): **RetroAchievements** (the `/ra/search` picker, with a creds notice when RA
+isn't configured) and **Not on RA** (`#nora-system-select` with optgroups *No RA platform* /
+*RA platform (game not on RA)* + `#nora-query` → `GET /catalog/search` into `#nora-results`).
+Without RA creds the Not-on-RA tab is preselected. Non-RA cards show `· ⊘ No RA` under the
+console; the detail panel shows "⊘ Not on RA · unverified" instead of the RA link and
+"Found (unverified)"; hunt history shows `✓ found (unverified)`.
 
 ## Cover Refresh Button
 

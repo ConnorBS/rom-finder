@@ -109,7 +109,7 @@ def test_external_ingest_does_not_resurrect_deleted_card(fresh_engine, tmp_path,
 
     staged = tmp_path / "ext.nes"
     staged.write_bytes(b"rom")
-    monkeypatch.setattr(external_hunt, "_staging_dir", lambda session, system: tmp_path)
+    monkeypatch.setattr(external_hunt, "_staging_dir", lambda session, system, **kw: tmp_path)
     monkeypatch.setattr(external_hunt, "_locate_and_stage",
                         lambda content_path, save_path, targets, stage_dir: staged)
 

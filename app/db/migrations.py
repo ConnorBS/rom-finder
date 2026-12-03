@@ -225,6 +225,43 @@ def _m_0027_goalcategory_game(s: Session) -> None:
     _add_column(s, "goal_categories", "cover_path", "VARCHAR", "''")
 
 
+def _m_0028_wanted_nullable_ra_id(s: Session) -> None:
+    # Non-RA wanted games (a Switch 2 title RA doesn't have) store ra_game_id NULL, so
+    # drop the NOT NULL. SQLite can't ALTER a constraint: rebuild the table from its own
+    # stored DDL with only that column's NOT NULL removed, copy rows, swap, and
+    # re-create its indexes. No other table FKs wanted_games (ids are plain ints), and a
+    # fresh DB built by create_all is already nullable — both cases no-op the rebuild.
+    import re
+    cols = s.exec(text("PRAGMA table_info(wanted_games)")).all()
+    ra_col = next((c for c in cols if c[1] == "ra_game_id"), None)
+    if ra_col is not None and ra_col[3]:   # notnull flag
+        ddl = s.exec(text(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='wanted_games'")).one()[0]
+        index_sql = [r[0] for r in s.exec(text(
+            "SELECT sql FROM sqlite_master WHERE type='index' AND tbl_name='wanted_games' "
+            "AND sql IS NOT NULL")).all()]
+        new_ddl = re.sub(r"(ra_game_id\s+INTEGER)\s+NOT\s+NULL", r"\1", ddl, count=1, flags=re.I)
+        new_ddl = re.sub(r"CREATE\s+TABLE\s+\"?wanted_games\"?", "CREATE TABLE wanted_games__new",
+                         new_ddl, count=1, flags=re.I)
+        names = ", ".join(f'"{c[1]}"' for c in cols)
+        s.exec(text(new_ddl))
+        s.exec(text(f"INSERT INTO wanted_games__new ({names}) SELECT {names} FROM wanted_games"))
+        s.exec(text("DROP TABLE wanted_games"))
+        s.exec(text("ALTER TABLE wanted_games__new RENAME TO wanted_games"))
+        for sql in index_sql:
+            s.exec(text(sql))
+    # One row per non-RA game per console (the RA unique index can't see NULL ids).
+    s.exec(text(
+        "DELETE FROM wanted_games WHERE ra_game_id IS NULL AND id NOT IN "
+        "(SELECT MIN(id) FROM wanted_games WHERE ra_game_id IS NULL "
+        "GROUP BY lower(game_title), system)"
+    ))
+    s.exec(text(
+        "CREATE UNIQUE INDEX IF NOT EXISTS ux_wanted_nora_title_system "
+        "ON wanted_games(lower(game_title), system) WHERE ra_game_id IS NULL"
+    ))
+
+
 def _m_0025_library_root_id(s: Session) -> None:
     # Which registered LibraryRoot (directory) a ROM lives in. NULL until backfilled by
     # services/library_roots.ensure_primary_and_backfill (lifespan), which longest-prefix
@@ -263,6 +300,7 @@ MIGRATIONS: list[tuple[str, "callable"]] = [
     ("0025_library_root_id", _m_0025_library_root_id),
     ("0026_goal_custom_display", _m_0026_goal_custom_display),
     ("0027_goalcategory_game", _m_0027_goalcategory_game),
+    ("0028_wanted_nullable_ra_id", _m_0028_wanted_nullable_ra_id),
 ]
 
 

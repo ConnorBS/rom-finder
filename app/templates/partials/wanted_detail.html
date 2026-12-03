@@ -11,11 +11,15 @@
   <div class="min-w-0">
     <h2 class="text-white font-semibold text-sm leading-snug mb-1">{{ game.game_title }}</h2>
     <p class="text-gray-500 text-xs mb-2">{{ game.system }}</p>
+    {% if game.ra_game_id %}
     <a href="https://retroachievements.org/game/{{ game.ra_game_id }}" target="_blank"
        class="text-blue-400 hover:text-blue-300 text-xs">RA #{{ game.ra_game_id }} ↗</a>
+    {% else %}
+    <span class="text-slate-400 text-xs" title="RetroAchievements doesn't have this game — hunted files can't be hash-verified and wait in Pending Approval for you to check">⊘ Not on RA · unverified</span>
+    {% endif %}
     <div class="mt-2 flex flex-wrap gap-1.5">
       {% if game.status.value == 'verified' %}
-      <span class="bg-green-900/60 border border-green-800 text-green-300 text-xs px-2 py-0.5 rounded-full">Verified</span>
+      <span class="bg-green-900/60 border border-green-800 text-green-300 text-xs px-2 py-0.5 rounded-full">{{ 'Verified' if game.ra_game_id else 'Found (unverified)' }}</span>
       {% elif game.status.value == 'exhausted' %}
       <span class="bg-orange-900/60 border border-orange-800 text-orange-300 text-xs px-2 py-0.5 rounded-full">Exhausted</span>
       {% else %}
@@ -44,6 +48,8 @@
       <span class="text-gray-400 text-xs font-semibold font-mono">{{ a.source_id }}</span>
       {% if a.result == 'verified' %}
       <span class="text-green-400 text-xs">✓ verified</span>
+      {% elif a.result == 'unverified' %}
+      <span class="text-sky-400 text-xs" title="Not on RA — staged in Pending Approval for your review">✓ found (unverified)</span>
       {% elif a.result == 'bad_hash' %}
       <span class="text-red-400 text-xs">✗ bad hash</span>
       {% else %}

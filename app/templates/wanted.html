@@ -12,25 +12,21 @@
                 <span id="wl-count">{{ games | length }}</span> game{{ 's' if games | length != 1 }} tracked
             </p>
         </div>
-        {% if ra_configured %}
         <div class="flex items-center gap-2">
+            {% if ra_configured %}
             <button onclick="toggleHubPanel()"
                 class="bg-gray-800 hover:bg-gray-700 border border-gray-700 text-gray-300 hover:text-white text-sm font-medium px-3 py-2 rounded-lg transition-colors"
                 title="Bulk-add every game in an RA hub (series/theme) to Wanted">⬇ Import hub</button>
+            {% endif %}
             <button id="add-toggle" onclick="toggleAddPanel()"
                 class="bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium px-4 py-2 rounded-lg transition-colors"
             >+ Add Game</button>
         </div>
-        {% else %}
-        <a href="/settings" class="text-yellow-500 text-sm hover:underline">
-            Add RA credentials in Settings to search games →
-        </a>
-        {% endif %}
     </div>
 
     {% if ra_configured %}
     <!-- Import hub panel -->
-    <div id="hub-panel" class="hidden mb-6 bg-gray-900 border border-gray-800 rounded-lg p-5">
+    <div id="hub-panel" data-live-keep class="hidden mb-6 bg-gray-900 border border-gray-800 rounded-lg p-5">
         <h2 class="text-sm font-semibold text-gray-300 mb-1">Import an RA hub</h2>
         <p class="text-gray-500 text-xs mb-3">Paste an RA hub URL or ID to <strong>preview</strong> its games. Filter (has achievements / your progress) and deselect any you don't want, then add the rest to Wanted. Already-owned and already-wanted games are pre-excluded. Covers fetch lazily; run "Fetch covers" on the collection after.</p>
         <form hx-post="/wanted/import-hub" hx-target="#hub-feedback" hx-swap="innerHTML"
@@ -44,9 +40,19 @@
     </div>
     {% endif %}
 
-    <!-- Add Game panel -->
-    <div id="add-panel" class="hidden mb-6 bg-gray-900 border border-gray-800 rounded-lg p-5">
-        <h2 class="text-sm font-semibold text-gray-300 mb-4">Search RetroAchievements</h2>
+    <!-- Add Game panel: RA search, or a game RA doesn't have (Switch 2, PS4, PC…) -->
+    <div id="add-panel" data-live-keep class="hidden mb-6 bg-gray-900 border border-gray-800 rounded-lg p-5">
+        <div class="flex gap-1 mb-4 border-b border-gray-800">
+            <button type="button" data-tab="ra" onclick="switchAddTab('ra')"
+                class="add-tab px-3 py-1.5 text-sm -mb-px border-b-2 border-blue-500 text-white">RetroAchievements</button>
+            <button type="button" data-tab="nora" onclick="switchAddTab('nora')"
+                class="add-tab px-3 py-1.5 text-sm -mb-px border-b-2 border-transparent text-gray-400 hover:text-white">Not on RA</button>
+        </div>
+
+        <div id="add-tab-ra">
+        {% if not ra_configured %}
+        <p class="text-yellow-500 text-sm mb-3">Add your RetroAchievements credentials in <a href="/settings" class="underline">Settings</a> to search RA games. Games RA doesn't have can still be added on the <button type="button" class="underline" onclick="switchAddTab('nora')">Not on RA</button> tab.</p>
+        {% endif %}
         <div class="flex flex-col sm:flex-row gap-3 mb-4">
             <select
                 id="add-system-select"
@@ -88,6 +94,44 @@
         </div>
         <div id="add-results">
             <p class="text-gray-600 text-sm">Type a title to search. Select a console to filter by system.</p>
+        </div>
+        </div>
+
+        <div id="add-tab-nora" class="hidden">
+            <p class="text-gray-500 text-xs mb-3">For games RetroAchievements doesn't have (e.g. Switch 2, PS4, PC). Searched in Wikidata's game catalog; you can also add a title exactly as typed. These can't be hash-verified — an Auto-Hunt stages the best title match in <strong>Pending Approval</strong> for you to check.</p>
+            <div class="flex flex-col sm:flex-row gap-3 mb-4">
+                <select id="nora-system-select" name="system"
+                    class="bg-gray-800 border border-gray-700 text-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500 w-full sm:w-64"
+                    hx-get="/catalog/search" hx-target="#nora-results" hx-include="#nora-query" hx-trigger="change">
+                    <option value="">Select a console…</option>
+                    {% if non_ra_systems[0] %}
+                    <optgroup label="No RA platform">
+                        {% for name in non_ra_systems[0] %}<option value="{{ name }}">{{ name }}</option>{% endfor %}
+                    </optgroup>
+                    {% endif %}
+                    {% if non_ra_systems[1] %}
+                    <optgroup label="RA platform (game not on RA)">
+                        {% for name in non_ra_systems[1] %}<option value="{{ name }}">{{ name }}</option>{% endfor %}
+                    </optgroup>
+                    {% endif %}
+                </select>
+                <input type="search" id="nora-query" name="q" placeholder="Search by game title..." autocomplete="off"
+                    class="flex-1 bg-gray-800 border border-gray-700 text-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500 placeholder-gray-600"
+                    hx-get="/catalog/search" hx-target="#nora-results" hx-trigger="input changed delay:500ms, search"
+                    hx-include="#nora-system-select" hx-indicator="#nora-spinner">
+                <div id="nora-spinner" class="htmx-indicator flex items-center px-2">
+                    <svg class="animate-spin h-4 w-4 text-gray-400" fill="none" viewBox="0 0 24 24">
+                        <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                        <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8z"></path>
+                    </svg>
+                </div>
+            </div>
+            {% if not non_ra_systems[0] %}
+            <p class="text-gray-500 text-xs mb-3">No non-RA consoles are enabled — turn on Switch 2, PS4, etc. in <a href="/settings" class="text-blue-400 hover:underline">Settings → Consoles</a>.</p>
+            {% endif %}
+            <div id="nora-results">
+                <p class="text-gray-600 text-sm">Select a console and type a title.</p>
+            </div>
         </div>
     </div>
 
@@ -151,9 +195,7 @@
     <div class="flex flex-col items-center justify-center py-20 text-center">
         <p class="text-gray-500 text-sm">No games in your wanted list yet.</p>
         <p class="text-gray-600 text-xs mt-1">
-            {% if ra_configured %}Click <span class="text-gray-400">+ Add Game</span> to start hunting.
-            {% else %}Add your RetroAchievements credentials in <a href="/settings" class="text-blue-500 hover:underline">Settings</a> to get started.
-            {% endif %}
+            Click <span class="text-gray-400">+ Add Game</span> to start hunting.
         </p>
     </div>
     {% endif %}
@@ -167,9 +209,25 @@ function toggleAddPanel() {
     var panel = document.getElementById('add-panel');
     panel.classList.toggle('hidden');
     if (!panel.classList.contains('hidden')) {
-        document.getElementById('add-query').focus();
+        var q = document.getElementById(_addTab === 'nora' ? 'nora-query' : 'add-query');
+        if (q) q.focus();
     }
 }
+var _addTab = '{{ 'ra' if ra_configured else 'nora' }}';
+function switchAddTab(tab) {
+    _addTab = tab;
+    ['ra', 'nora'].forEach(function(t) {
+        document.getElementById('add-tab-' + t).classList.toggle('hidden', t !== tab);
+    });
+    document.querySelectorAll('.add-tab').forEach(function(b) {
+        var on = b.dataset.tab === tab;
+        b.classList.toggle('border-blue-500', on);
+        b.classList.toggle('text-white', on);
+        b.classList.toggle('border-transparent', !on);
+        b.classList.toggle('text-gray-400', !on);
+    });
+}
+{% if not ra_configured %}switchAddTab('nora');{% endif %}
 
 // ── Hub import preview: client-side filter + per-game (de)select ──────────────
 // The preview partial (partials/hub_preview.html) is swapped into #hub-feedback and
