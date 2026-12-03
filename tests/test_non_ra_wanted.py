@@ -467,3 +467,69 @@ def test_external_search_retries_unaccented_and_logs_why_nothing_fit(fresh_engin
     with Session(engine) as s:
         row = s.exec(select(AppLog).where(AppLog.message.contains("no acceptable release"))).one()
     assert row.level == "warning" and "1 release(s)" in row.message and "1 irrelevant" in row.message
+
+
+# --- file-type guard for unverifiable finds ------------------------------------------
+
+def test_is_dump_file_per_console():
+    from app.services import consoles
+    assert consoles.is_dump_file("Nintendo Switch 2", "Mario Kart World.xci")
+    assert not consoles.is_dump_file("Nintendo Switch 2", "OotGBDemo31.exe")
+    assert not consoles.is_dump_file("Nintendo Switch 2", "Zelda.gb")        # other console's format
+    assert not consoles.is_dump_file("Nintendo Switch 2", "Zelda.zip")
+    assert consoles.is_dump_file("Nintendo Switch 2", "Zelda.zip", allow_archive=True)
+    assert consoles.is_dump_file("PlayStation 4", "Game.PKG")
+    assert consoles.is_dump_file("Windows PC", "setup.exe")
+    # No fixed list: only clearly-not-a-dump types are refused.
+    assert consoles.is_dump_file("Game Boy", "Homebrew.gb")
+    assert not consoles.is_dump_file("Game Boy", "Homebrew.exe")
+    assert not consoles.is_dump_file("Game Boy", "README")
+
+
+class _ZipSrc(_Src):
+    """Serves a zip named after the game whose contents are given by `members`."""
+    def __init__(self, files, members):
+        super().__init__(files)
+        self.members = members
+
+    async def download_file(self, url, dest, progress_callback=None):
+        import zipfile
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(dest, "w") as z:
+            for name, data in self.members.items():
+                z.writestr(name, data)
+        self.downloaded.append(dest.name)
+
+
+def test_non_ra_hunt_rejects_zip_holding_an_exe(fresh_engine, tmp_path, monkeypatch):
+    from app.db.models import AppLog, Download, HuntAttempt
+    wid, check = _seed_hunt(tmp_path)
+    src = _ZipSrc(["Mario Kart World.zip", "Mario Kart World Setup.exe"],
+                  {"OotGBDemo31.exe": b"MZ" * 100, "readme.txt": b"hi"})
+    monkeypatch.setattr(hunter, "_enabled_srcs", lambda session: [src])
+    monkeypatch.setattr(hunter, "RAClient", _NoRA)
+    asyncio.run(hunter.auto_hunt(wid))
+    assert src.downloaded == ["Mario Kart World.zip"]      # the bare .exe is never downloaded
+    with Session(engine) as s:
+        assert s.get(WantedGame, wid).status == HuntStatus.exhausted
+        attempts = s.exec(select(HuntAttempt)).all()
+        assert [a.result for a in attempts] == ["wrong_type"]
+        assert s.exec(select(Download)).all() == []
+        assert s.exec(select(AppLog).where(AppLog.message.contains("Rejected Mario Kart World.zip"))).one()
+    assert not any(check.rglob("*.exe"))
+    # Blocked for this game: a re-hunt doesn't download the same zip again.
+    asyncio.run(hunter.auto_hunt(wid))
+    assert src.downloaded == ["Mario Kart World.zip"]
+
+
+def test_non_ra_hunt_extracts_the_dump_not_the_largest_file(fresh_engine, tmp_path, monkeypatch):
+    from app.db.models import Download
+    wid, check = _seed_hunt(tmp_path)
+    src = _ZipSrc(["Mario Kart World.zip"],
+                  {"Mario Kart World.xci": b"x" * 10, "bonus_trailer.mp4": b"y" * 1000})
+    monkeypatch.setattr(hunter, "_enabled_srcs", lambda session: [src])
+    monkeypatch.setattr(hunter, "RAClient", _NoRA)
+    asyncio.run(hunter.auto_hunt(wid))
+    with Session(engine) as s:
+        d = s.exec(select(Download)).one()
+        assert d.file_name == "Mario Kart World.xci" and d.hash_verified is False

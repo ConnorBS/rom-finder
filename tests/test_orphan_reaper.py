@@ -111,7 +111,7 @@ def test_external_ingest_does_not_resurrect_deleted_card(fresh_engine, tmp_path,
     staged.write_bytes(b"rom")
     monkeypatch.setattr(external_hunt, "_staging_dir", lambda session, system, **kw: tmp_path)
     monkeypatch.setattr(external_hunt, "_locate_and_stage",
-                        lambda content_path, save_path, targets, stage_dir: staged)
+                        lambda content_path, save_path, targets, stage_dir, **kw: staged)
 
     async def _fake_hash(path, system):
         return "abc", True   # in accepted_md5s → would verify, so the guard is what stops it

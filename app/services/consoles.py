@@ -324,3 +324,53 @@ def automap_folder(folder_name: str, allowed: set[str], extra: dict[str, str] | 
         if ck in stripped or (len(stripped) >= 3 and stripped in ck):
             return exact[key]
     return ""
+
+
+# --- File types for finds that can't be hash-verified -------------------------------
+# A no-RA find (Switch 2, PS4…) is never hash-checked, so its file type is the main
+# guard against a wrong download — a ".zip" named after the game that held a Game Boy
+# fan demo's .exe was once staged as "found" for a Switch 2 hunt.
+ARCHIVE_TYPES = {".zip", ".7z", ".rar"}
+
+# Platforms whose dumps come in a small, known set of formats. Anything else is not the game.
+_DUMP_TYPES: dict[str, set[str]] = {
+    "Nintendo Switch": {".nsp", ".xci", ".nsz", ".xcz"},
+    "Nintendo Switch 2": {".nsp", ".xci", ".nsz", ".xcz"},
+    "Nintendo 3DS": {".3ds", ".cia", ".cci", ".cxi", ".3dsx"},
+    "PlayStation 3": {".iso", ".pkg"},
+    "PlayStation 4": {".pkg"},
+    "PlayStation 5": {".pkg"},
+    "PlayStation Vita": {".vpk", ".pkg"},
+    "Xbox": {".iso", ".xiso"},
+    "Xbox 360": {".iso"},
+    "Windows PC": {".exe", ".msi", ".iso", ".img", ".bin", ".cue"},
+    "PICO-8": {".p8", ".png"},
+}
+
+# Never a game dump on any console (except Windows PC, which has its own list above).
+NOT_A_DUMP = {
+    "", ".exe", ".msi", ".bat", ".cmd", ".com", ".scr", ".dll", ".lnk", ".url", ".sh",
+    ".apk", ".dmg", ".app", ".jar",
+    ".txt", ".nfo", ".diz", ".pdf", ".doc", ".docx", ".rtf", ".htm", ".html", ".md",
+    ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".ico",
+    ".sfv", ".md5", ".sha1", ".torrent", ".nzb", ".par2", ".log", ".ini", ".cfg",
+}
+
+
+def dump_types(system: str) -> set[str] | None:
+    """The file types a dump for `system` comes in, or None when the platform has no
+    fixed list (then only clearly-not-a-dump types are refused)."""
+    return _DUMP_TYPES.get(system)
+
+
+def is_dump_file(system: str, file_name: str, allow_archive: bool = False) -> bool:
+    """Can `file_name` be a game dump for `system`? `allow_archive` passes .zip/.7z/.rar
+    (checked again once extracted)."""
+    name = file_name.lower()
+    ext = "." + name.rsplit(".", 1)[-1] if "." in name else ""
+    if allow_archive and ext in ARCHIVE_TYPES:
+        return True
+    types = dump_types(system)
+    if types is not None:
+        return ext in types
+    return ext not in NOT_A_DUMP and ext not in ARCHIVE_TYPES

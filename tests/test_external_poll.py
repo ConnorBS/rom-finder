@@ -213,3 +213,24 @@ def test_non_ra_job_ingests_unverified_for_review(fresh_engine, fake_client, mon
         assert s.get(WantedGame, wid).status == HuntStatus.verified
         assert [a.result for a in s.exec(select(HuntAttempt)).all()] == ["unverified"]
     assert list((tmp_path / "check").rglob("Test Game (USA).nes"))
+
+
+def test_non_ra_job_with_no_dump_file_fails(fresh_engine, fake_client, monkeypatch):
+    """A non-RA job whose download holds no dump format for the console (only an
+    installer .exe) fails instead of staging the .exe as the game."""
+    client, tmp_path = fake_client
+    content = tmp_path / "qbit" / "Game"
+    (content / "Test Game (USA).nes").unlink()
+    (content / "Test Game Setup.exe").write_bytes(b"MZ")
+    wid, dlid, _ = _seed(tmp_path, accepted=set(), ra_game_id=None)
+
+    async def _hash(path, system):
+        raise AssertionError("nothing should be hashed")
+    monkeypatch.setattr(external_hunt, "ra_hash_or_fallback", _hash)
+
+    counts = asyncio.run(external_hunt.poll_active())
+    assert counts.get("completed", 0) == 0
+    with Session(engine) as s:
+        assert s.get(Download, dlid) is None
+        assert s.get(WantedGame, wid).status == HuntStatus.exhausted
+    assert not list((tmp_path / "check").rglob("*.exe"))

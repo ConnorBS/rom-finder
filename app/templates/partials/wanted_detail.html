@@ -50,6 +50,8 @@
       <span class="text-green-400 text-xs">✓ verified</span>
       {% elif a.result == 'unverified' %}
       <span class="text-sky-400 text-xs" title="Not on RA — staged in Pending Approval for your review">✓ found (unverified)</span>
+      {% elif a.result == 'wrong_type' %}
+      <span class="text-red-400 text-xs" title="Not a dump format for this console — blocked for this game">✗ wrong file type</span>
       {% elif a.result == 'bad_hash' %}
       <span class="text-red-400 text-xs">✗ bad hash</span>
       {% else %}

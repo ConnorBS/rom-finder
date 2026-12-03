@@ -32,6 +32,7 @@ from app.db.models import (
 from app.services import activity as activity_store
 from app.services import logger as applog
 from app.services import sources as source_registry
+from app.services import consoles
 from app.services.hasher import extract_rom_from_zip, hash_rom
 from app.services.ra_client import DEFAULT_FOLDER_MAP, RAClient
 from app.services.rahasher import compute_ra_hash, ra_hash_or_fallback
@@ -281,6 +282,10 @@ def _verified_game_id(matched_id, expected_id, file_hash, accepted_hashes) -> in
     return None
 
 
+class _WrongFileType(Exception):
+    """A non-RA find whose file isn't a dump format for the console (e.g. an .exe)."""
+
+
 def _no_files_summary(game_title: str, system: str, srcs, diag: dict) -> str:
     """One-line reason for an empty hunt, e.g.
     'No downloadable files found: X (Switch 2) — archive_org: 0 hits; vimm: 12 hits, 30 files, 30 unrelated'."""
@@ -296,6 +301,8 @@ def _no_files_summary(game_title: str, system: str, srcs, diag: dict) -> str:
             bits.append(f"{d['unrelated']} unrelated")
         if d.get("missing_terms"):
             bits.append(f"{d['missing_terms']} missing title words")
+        if d.get("wrong_type"):
+            bits.append(f"{d['wrong_type']} not a {system} file type")
         if d.get("errors"):
             bits.append(f"{len(d['errors'])} errors")
         parts.append(f"{src.source_id}: {', '.join(bits)}")
@@ -419,7 +426,8 @@ async def auto_hunt(wanted_id: int) -> None:
         search_results: list[tuple] = []  # (src, result_dict)
         # Per-source tally for the "nothing found" warning: hits, files, why dropped.
         diag: dict[str, dict] = {
-            x.source_id: {"hits": 0, "files": 0, "unrelated": 0, "missing_terms": 0, "errors": []}
+            x.source_id: {"hits": 0, "files": 0, "unrelated": 0, "missing_terms": 0, "wrong_type": 0,
+                          "errors": []}
             for x in srcs
         }
         for src in srcs:
@@ -463,6 +471,11 @@ async def auto_hunt(wanted_id: int) -> None:
                         # ("Mario Kart 8 Deluxe" for "Mario Kart World"), so demand every word.
                         if non_ra and not _names_all_terms(fname, title_terms):
                             diag[src.source_id]["missing_terms"] += 1
+                            continue
+                        # Unverifiable, so the file type is the guard: a Switch 2 hunt
+                        # takes .nsp/.xci (or an archive, re-checked once extracted).
+                        if non_ra and not consoles.is_dump_file(system, fname, allow_archive=True):
+                            diag[src.source_id]["wrong_type"] += 1
                             continue
                         seen_keys.add(key)
                         candidates.append((score, src, identifier, f))
@@ -589,13 +602,20 @@ async def auto_hunt(wanted_id: int) -> None:
 
                 _set_dl_status(DownloadStatus.hashing)
                 rom_path = dest
+                accept = (lambda n: consoles.is_dump_file(system, n)) if non_ra else None
                 if dest.suffix.lower() in (".zip", ".7z"):
                     try:
-                        rom_path = extract_rom_from_zip(dest, prefer_name=file_name)
+                        rom_path = extract_rom_from_zip(dest, prefer_name=file_name, accept=accept)
                     except zipfile.BadZipFile:
                         real = dest.with_suffix("")
                         dest.rename(real)
                         rom_path = real
+                    except ValueError as exc:
+                        if non_ra:
+                            raise _WrongFileType(str(exc))
+                        raise
+                if non_ra and not consoles.is_dump_file(system, rom_path.name):
+                    raise _WrongFileType(f"{rom_path.name} is not a {system} dump format")
 
                 file_hash, _ = await ra_hash_or_fallback(rom_path, system)
 
@@ -707,6 +727,16 @@ async def auto_hunt(wanted_id: int) -> None:
                             {"wanted_id": wanted_id})
                 break
 
+            except _WrongFileType as exc:
+                # Not the game (an installer, a readme, another console's file). Blocked
+                # for this game like a bad hash — re-downloading yields the same file.
+                result_code = "wrong_type"
+                applog.warning("hunt", f"Rejected {file_name} ({src.source_id}): {exc}", {
+                    "wanted_id": wanted_id, "file": file_name, "url": source_url,
+                    "accepted_types": sorted(consoles.dump_types(system) or []),
+                })
+                _cleanup(dest, rom_path)
+
             except Exception as exc:
                 result_code = "download_failed"
                 applog.warning("hunt", f"Attempt failed ({src.source_id}): {exc}", {
@@ -714,7 +744,7 @@ async def auto_hunt(wanted_id: int) -> None:
                 })
                 _cleanup(dest, rom_path)
 
-            # This block runs only for bad_hash / download_failed (success returns
+            # This block runs only for bad_hash / wrong_type / download_failed (success returns
             # above). Delete the transient progress card — the HuntAttempt below is
             # the durable record — so a failed attempt leaves no orphaned download.
             with Session(engine) as session:

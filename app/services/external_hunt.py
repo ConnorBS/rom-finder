@@ -261,8 +261,17 @@ async def _ingest(ext_id: int, st: dict) -> str:
         session.commit()
 
     content_path = Path(st.get("content_path") or st.get("save_path") or "")
-    rom_path = _locate_and_stage(content_path, client_save_path, targets, stage_dir)
+    is_rom = None
+    if non_ra:
+        from app.services import consoles
+        is_rom = lambda name: consoles.is_dump_file(system, name)  # noqa: E731
+    rom_path = _locate_and_stage(content_path, client_save_path, targets, stage_dir, is_rom=is_rom)
     if rom_path is None:
+        if non_ra:
+            from app.services import consoles
+            types = ", ".join(sorted(consoles.dump_types(system) or [])) or "a game file"
+            return await _fail(ext_id, f"no {system} dump ({types}) in the completed download at "
+                                       f"{content_path}", delete_files=False)
         return await _fail(ext_id, f"completed file not found/accessible at {content_path}", delete_files=False)
 
     try:
@@ -344,11 +353,16 @@ async def _ingest(ext_id: int, st: dict) -> str:
     return "verified"
 
 
-def _locate_and_stage(content_path: Path, save_path: str, targets: list, stage_dir: Path) -> Path | None:
+def _locate_and_stage(content_path: Path, save_path: str, targets: list, stage_dir: Path,
+                      is_rom=None) -> Path | None:
     """Find the wanted ROM file under the client's completed path and move it into
     rom-finder's staging dir. Requires the rom-finder container to be able to read
-    the client's download folder (a shared mount)."""
+    the client's download folder (a shared mount). `is_rom(name)` overrides the
+    generic ROM-extension test (a non-RA job passes its console's dump types, so a
+    PS4 .pkg is found and an installer .exe never is)."""
     from app.routers.library import ROM_EXTENSIONS
+    if is_rom is None:
+        is_rom = lambda name: Path(name).suffix.lower() in ROM_EXTENSIONS  # noqa: E731
     candidates: list[Path] = []
     roots = [p for p in (content_path, Path(save_path) if save_path else None) if p]
     for root in roots:
@@ -363,7 +377,7 @@ def _locate_and_stage(content_path: Path, save_path: str, targets: list, stage_d
         return None
     # Prefer the selected target filenames; else any ROM-like file (largest).
     target_names = {Path(t).name for t in targets}
-    roms = [p for p in candidates if p.suffix.lower() in ROM_EXTENSIONS]
+    roms = [p for p in candidates if is_rom(p.name)]
     chosen_set = [p for p in roms if p.name in target_names] or roms
     if not chosen_set:
         return None

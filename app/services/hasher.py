@@ -342,14 +342,23 @@ def verify_hash(path: Path, expected: str, system: str = "") -> bool:
 # Archive extraction
 # ---------------------------------------------------------------------------
 
-def extract_rom_from_zip(zip_path: Path, prefer_name: str | None = None) -> Path:
+def extract_rom_from_zip(zip_path: Path, prefer_name: str | None = None, accept=None) -> Path:
     """Extract the ROM file from a zip archive next to the zip, then delete the zip.
     Prefers a member whose stem matches prefer_name (so multi-ROM zips don't pick
-    the wrong game); falls back to the largest, logging when ambiguous."""
+    the wrong game); falls back to the largest, logging when ambiguous.
+    `accept(member_name) -> bool`, when given, is the ONLY test of what counts as the
+    dump (no fall back to "any file") — a hunt that can't hash-verify passes one so a
+    zip holding just an .exe is refused instead of extracted."""
     dest_dir = zip_path.parent
     with zipfile.ZipFile(zip_path, "r") as zf:
         members = zf.infolist()
-        rom_members = [m for m in members if Path(m.filename).suffix.lower() in _ROM_EXTENSIONS]
+        if accept is not None:
+            rom_members = [m for m in members if not m.filename.endswith("/") and accept(m.filename)]
+            if not rom_members:
+                raise ValueError(f"No dump of the expected type inside {zip_path.name} "
+                                 f"(contains: {', '.join(m.filename for m in members[:5])})")
+        else:
+            rom_members = [m for m in members if Path(m.filename).suffix.lower() in _ROM_EXTENSIONS]
         if not rom_members:
             rom_members = [m for m in members if not m.filename.endswith("/")]
         if not rom_members:

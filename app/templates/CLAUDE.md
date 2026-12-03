@@ -170,7 +170,9 @@ isn't configured) and **Not on RA** (`#nora-system-select` with optgroups *No RA
 in-flight search instead of queueing it; fewer than 2 characters shows a hint).
 Without RA creds the Not-on-RA tab is preselected. Non-RA cards show `· ⊘ No RA` under the
 console; the detail panel shows "⊘ Not on RA · unverified" instead of the RA link and
-"Found (unverified)"; hunt history shows `✓ found (unverified)`.
+"Found (unverified)"; hunt history shows `✓ found (unverified)`, and a `wrong_type` attempt
+(not a dump format for the console) shows `✗ wrong file type` — in `hunt_attempts.html`,
+`wanted_detail.html` and the Downloads page hunt log (which also gained the missing `unverified` label).
 
 ## Cover Refresh Button
 
