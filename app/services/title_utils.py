@@ -7,6 +7,21 @@ strip them before searching.
 """
 
 import re
+import unicodedata
+
+
+def fold_keep_case(text: str) -> str:
+    """`fold` without lowercasing — for building human-readable search queries."""
+    decomposed = unicodedata.normalize("NFKD", text or "")
+    return "".join(c for c in decomposed if not unicodedata.combining(c))
+
+
+def fold(text: str) -> str:
+    """Lowercase + strip accents ("Pokémon" → "pokemon"), so a title and a file or
+    release name match whether or not either side kept the diacritics. Without it the
+    word regex split "pokémon" into "pok" + "mon"."""
+    decomposed = unicodedata.normalize("NFKD", text or "")
+    return "".join(c for c in decomposed if not unicodedata.combining(c)).lower()
 
 # Suffixes that appear in titles scraped/returned from the RA website
 _RA_SUFFIXES = re.compile(
@@ -104,6 +119,9 @@ def search_variations(title: str) -> list[str]:
             if len(main) >= 3:
                 candidates.append(main)
 
+    # Accent-free copies ("Pokémon" → "Pokemon") — many sites index without diacritics.
+    candidates += [fold_keep_case(c) for c in list(candidates) if fold_keep_case(c) != c]
+
     seen: set[str] = set()
     result: list[str] = []
     for c in candidates:
@@ -126,7 +144,7 @@ def significant_terms(title: str) -> set[str]:
     """Significant lowercase word-tokens of a title (len > 2, non-stopword).
     The shared primitive behind both the auto-hunt file scorer
     (hunter._file_score) and the source-search relevance filter."""
-    return {w for w in re.findall(r"[a-z0-9]+", title.lower())
+    return {w for w in re.findall(r"[a-z0-9]+", fold(title))
             if len(w) > 2 and w not in _STOP_WORDS}
 
 
@@ -140,7 +158,7 @@ def title_is_relevant(candidate: str, want_terms: set[str]) -> bool:
     (a *different* 'Pajama Sam' game); those must not show as if downloadable."""
     if not want_terms:
         return True
-    cand = candidate.lower()
+    cand = fold(candidate)
     present = sum(1 for t in want_terms if t in cand)
     if present == len(want_terms):
         return True

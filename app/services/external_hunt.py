@@ -66,27 +66,48 @@ async def submit_external(wanted_id: int, ra_stems: set, title_terms: set,
         if client is None or not getattr(client, "protocols", set()):
             return False
 
-    # Build the search query: the cleaned base title (best single query — one call).
-    from app.services.title_utils import search_title
+    # Build the search query: the cleaned base title (best single query — one call),
+    # plus an accent-free retry ("Pokémon" → "Pokemon"; release names rarely carry accents).
+    from app.services.title_utils import fold, fold_keep_case, search_title
     query = search_title(game_title) or game_title
-    try:
-        releases = await client.search(query, system)
-    except Exception as exc:
-        applog.warning("hunt", f"External search failed ({client.client_id}): {exc}", {"wanted_id": wanted_id})
-        return False
+    queries = [query]
+    if fold_keep_case(query) != query:
+        queries.append(fold_keep_case(query))
+    releases: list[dict] = []
+    for q in queries:
+        try:
+            releases = await client.search(q, system)
+        except Exception as exc:
+            applog.warning("hunt", f"External search failed ({client.client_id}): {str(exc) or type(exc).__name__}",
+                           {"wanted_id": wanted_id, "query": q, "error_type": type(exc).__name__})
+            return False
+        if releases:
+            query = q
+            break
 
     # Keep releases that plausibly name the game; drop usenet packs (can't trim).
     cands = []
+    dropped = {"irrelevant": 0, "missing_terms": 0, "usenet_pack": 0}
     for r in releases:
         if not selection.release_is_relevant(r.get("title", ""), title_terms):
+            dropped["irrelevant"] += 1
             continue
-        if strict and not all(t in r.get("title", "").lower() for t in title_terms):
+        if strict and not all(t in fold(r.get("title", "")) for t in title_terms):
+            dropped["missing_terms"] += 1
             continue
         if r.get("protocol") == "usenet" and selection.looks_like_pack(r.get("title", "")):
+            dropped["usenet_pack"] += 1
             continue
         cands.append(r)
     if not cands:
-        applog.info("hunt", f"External: no acceptable release for {game_title}", {"wanted_id": wanted_id})
+        applog.warning(
+            "hunt",
+            f"External: no acceptable release for {game_title} ({system}) — "
+            f"{len(releases)} release(s) for \"{query}\""
+            + (f", dropped: {', '.join(f'{v} {k}' for k, v in dropped.items() if v)}" if releases else ""),
+            {"wanted_id": wanted_id, "queries": queries, "releases": len(releases), "dropped": dropped,
+             "sample_titles": [r.get("title", "") for r in releases[:10]]},
+        )
         return False
     # Prefer torrents with seeders, then larger/seedier first.
     cands.sort(key=lambda r: (r.get("protocol") == "torrent", r.get("seeders") or 0), reverse=True)

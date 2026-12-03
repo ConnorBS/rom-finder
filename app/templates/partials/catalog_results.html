@@ -5,6 +5,8 @@
 <p class="text-gray-500 text-sm">Select a console above to search.</p>
 {% elif not query %}
 <p class="text-gray-600 text-sm">Type a title to search.</p>
+{% elif query | length < 2 %}
+<p class="text-gray-600 text-sm">Type at least 2 characters.</p>
 {% else %}
 {% if error %}
 <p class="text-yellow-500 text-xs mb-3">{{ error }} — you can still add the game as typed below.</p>

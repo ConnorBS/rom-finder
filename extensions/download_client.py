@@ -18,7 +18,7 @@ API notes (verified against qBit 5.2.1 / WebAPI 2.15.1, SABnzbd 5.x, Prowlarr v1
 EXTENSION_INFO = {
     "id": "download_client",
     "name": "Torrent / Usenet (Prowlarr + qBittorrent + SABnzbd)",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "type": "download_client",
     "author": "ConnorBS",
     "description": (
@@ -37,7 +37,9 @@ EXTENSION_SETTINGS = [
      "description": "Prowlarr → Settings → General → API Key."},
     {"key": "prowlarr_categories", "label": "Prowlarr Categories", "type": "text",
      "default": "1000,1030,1060,1020,8000,4050",
-     "description": "Comma-separated Torznab category IDs to search (Console=1000, Wii=1030, WiiWare=1060, PSP=1020, Other=8000, PC/Games=4050)."},
+     "description": "Comma-separated Torznab category IDs to search (Console=1000, Wii=1030, WiiWare=1060, PSP=1020, Other=8000, PC/Games=4050). If nothing turns up in these, the search is repeated once across all categories."},
+    {"key": "prowlarr_timeout", "label": "Prowlarr Search Timeout (s)", "type": "text", "default": "90",
+     "description": "Seconds to wait for Prowlarr. It queries every indexer and answers only when the slowest one does, so this needs to be generous."},
     {"key": "qbit_url", "label": "qBittorrent URL", "type": "text",
      "default": "http://192.168.0.87:8080", "description": "Base URL of qBittorrent WebUI. Leave blank to disable torrents."},
     {"key": "qbit_username", "label": "qBittorrent Username", "type": "text", "default": "",
@@ -98,6 +100,10 @@ class TorrentUsenetClient(DownloadClient):
         self.prowlarr_url = g("prowlarr_url").rstrip("/")
         self.prowlarr_key = g("prowlarr_api_key")
         self.categories = [c.strip() for c in g("prowlarr_categories", "1000,8000").split(",") if c.strip()]
+        try:
+            self.search_timeout = max(10.0, float(g("prowlarr_timeout", "90")))
+        except ValueError:
+            self.search_timeout = 90.0
         self.qbit_url = g("qbit_url").rstrip("/")
         self.qbit_user = g("qbit_username")
         self.qbit_pass = config.get("qbit_password") or ""
@@ -115,7 +121,7 @@ class TorrentUsenetClient(DownloadClient):
             self.protocols.add("usenet")
 
     # Default attrs so the instance is valid before configure() (registry/UI).
-    prowlarr_url = ""; prowlarr_key = ""; categories = ["1000", "8000"]
+    prowlarr_url = ""; prowlarr_key = ""; categories = ["1000", "8000"]; search_timeout = 90.0
     qbit_url = ""; qbit_user = ""; qbit_pass = ""; qbit_category = "rom-finder"; qbit_save_path = ""
     sab_url = ""; sab_key = ""; sab_category = ""
     _qbit_v5 = None
@@ -124,10 +130,18 @@ class TorrentUsenetClient(DownloadClient):
     async def search(self, query: str, system: str = "") -> list[dict]:
         if not (self.prowlarr_url and self.prowlarr_key):
             return []
+        rows = await self._prowlarr_search(query, self.categories)
+        if not rows and self.categories:
+            # Newer platforms (Switch, PS4…) are often filed outside the console
+            # categories; the caller's title filter keeps an all-category search safe.
+            rows = await self._prowlarr_search(query, [])
+        return self._to_releases(rows)
+
+    async def _prowlarr_search(self, query: str, categories: list[str]) -> list:
         params = [("query", query), ("type", "search"), ("limit", "100")]
-        params += [("categories", c) for c in self.categories]
+        params += [("categories", c) for c in categories]
         try:
-            async with httpx.AsyncClient(timeout=30) as c:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(self.search_timeout, connect=10.0)) as c:
                 r = await c.get(f"{self.prowlarr_url}/api/v1/search",
                                 params=params, headers={"X-Api-Key": self.prowlarr_key})
                 if r.status_code in (401, 403):
@@ -136,11 +150,17 @@ class TorrentUsenetClient(DownloadClient):
                 rows = r.json()
         except (SourceForbiddenError, SourceNetworkError):
             raise
+        except httpx.TimeoutException as exc:
+            raise SourceNetworkError(
+                f"Prowlarr search timed out after {self.search_timeout:g}s "
+                f"({type(exc).__name__}) — raise 'Prowlarr Search Timeout' or check slow indexers")
         except Exception as exc:
-            raise SourceNetworkError(f"Prowlarr search failed: {exc}")
+            raise SourceNetworkError(f"Prowlarr search failed: {str(exc) or type(exc).__name__}")
+        return rows if isinstance(rows, list) else []
 
+    def _to_releases(self, rows: list) -> list[dict]:
         out: list[dict] = []
-        for x in rows if isinstance(rows, list) else []:
+        for x in rows:
             proto = (x.get("protocol") or "").lower()
             if proto not in self.protocols:
                 continue

@@ -166,3 +166,22 @@ def test_relevant_two_word_title_needs_both():
 
 def test_relevant_empty_terms_accepts_anything():
     assert title_is_relevant("literally anything", set())
+
+
+# ---------------------------------------------------------------------------
+# Accent folding — "Pokémon" must match a "Pokemon" file and stay ONE term
+# (it used to split into "pok" + "mon").
+# ---------------------------------------------------------------------------
+
+def test_significant_terms_fold_accents():
+    assert significant_terms("Pokémon Pokopia") == {"pokemon", "pokopia"}
+
+
+def test_title_is_relevant_matches_unaccented_candidate():
+    terms = significant_terms("Pokémon Pokopia")
+    assert title_is_relevant("Pokemon Pokopia (USA).nsp", terms)
+    assert title_is_relevant("POKÉMON POKOPIA", terms)
+
+
+def test_search_variations_include_unaccented_form():
+    assert "Pokemon Pokopia" in search_variations("Pokémon Pokopia")

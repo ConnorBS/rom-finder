@@ -59,39 +59,64 @@ def test_migration_drops_not_null_and_keeps_rows_and_indexes(fresh_engine):
 
 # --- catalog search ------------------------------------------------------------
 
+CALLS: list[dict] = []
+
+
 def _wikidata_handler(request: httpx.Request) -> httpx.Response:
-    p = request.url.params
+    p = dict(request.url.params)
+    CALLS.append(p)
+    if p.get("action") == "wbsearchentities":
+        # Console resolution: an exact-label item plus a decoy that must be ignored.
+        if p["search"] == "Nintendo Switch 2":
+            return httpx.Response(200, json={"search": [{"id": "Q_DECOY"}, {"id": "Q_NS2"}]})
+        if p["search"] == "Nintendo Switch":
+            return httpx.Response(200, json={"search": [{"id": "Q_NS"}, {"id": "Q_NS2"}]})
+        if p["search"].lower().startswith("pok"):   # label prefix search
+            return httpx.Response(200, json={"search": [{"id": "Q4"}]})
+        return httpx.Response(200, json={"search": []})
     if p.get("action") == "query":
-        if p["srsearch"].startswith("nothing"):
+        s = p["srsearch"]
+        if s.startswith("nothing"):
             return httpx.Response(200, json={"query": {"search": []}})
-        assert "haswbstatement:P31=Q7889" in p["srsearch"]
-        return httpx.Response(200, json={"query": {"search": [
-            {"title": "Q1"}, {"title": "Q2"}, {"title": "Q3"}]}})
+        if "P400=Q_NS2" in s:
+            hits = ["Q1", "Q3"]
+        elif "P400=Q_NS" in s:
+            hits = ["Q2", "Q3"]
+        else:
+            assert "haswbstatement:P31=Q7889" in s
+            hits = ["Q1", "Q2", "Q3"]
+        return httpx.Response(200, json={"query": {"search": [{"title": h} for h in hits]}})
     ids = p["ids"].split("|")
-    if "Q1" in ids:   # game entities
+    if set(ids) & {"Q1", "Q2", "Q3", "Q4"}:   # game entities
         def game(label, plats, date):
             return {"labels": {"en": {"value": label}}, "claims": {
                 "P400": [{"mainsnak": {"datavalue": {"value": {"id": x}}}} for x in plats],
                 "P577": [{"mainsnak": {"datavalue": {"value": {"time": date}}}}]}}
         return httpx.Response(200, json={"entities": {
-            "Q1": game("Mario Kart World", ["P_NS2"], "+2025-06-05T00:00:00Z"),
-            "Q2": game("Mario Kart 8 Deluxe", ["P_NS"], "+2017-04-28T00:00:00Z"),
-            "Q3": game("Mario Kart Live", ["P_NS", "P_NS2"], "+2020-10-16T00:00:00Z"),
+            "Q1": game("Mario Kart World", ["Q_NS2"], "+2025-06-05T00:00:00Z"),
+            "Q2": game("Mario Kart 8 Deluxe", ["Q_NS"], "+2017-04-28T00:00:00Z"),
+            "Q3": game("Mario Kart Live", ["Q_NS", "Q_NS2"], "+2020-10-16T00:00:00Z"),
+            "Q4": game("Pokémon Pokopia", ["Q_NS2"], "+2026-03-05T00:00:00Z"),
         }})
     return httpx.Response(200, json={"entities": {
-        "P_NS": {"labels": {"en": {"value": "Nintendo Switch"}}, "aliases": {"en": [{"value": "Switch"}]}},
-        "P_NS2": {"labels": {"en": {"value": "Nintendo Switch 2"}}, "aliases": {"en": [{"value": "Switch 2"}]}},
+        "Q_NS": {"labels": {"en": {"value": "Nintendo Switch"}}, "aliases": {"en": [{"value": "Switch"}]}},
+        "Q_NS2": {"labels": {"en": {"value": "Nintendo Switch 2"}}, "aliases": {"en": [{"value": "Switch 2"}]}},
+        "Q_DECOY": {"labels": {"en": {"value": "Nintendo Switch 2 Welcome Tour"}}},
     }})
 
 
 @pytest.fixture()
 def fake_wikidata(monkeypatch):
     real = httpx.AsyncClient
+    game_catalog.clear_caches()
+    CALLS.clear()
 
     def _client(*a, **k):
         k["transport"] = httpx.MockTransport(_wikidata_handler)
         return real(*a, **k)
     monkeypatch.setattr(game_catalog.httpx, "AsyncClient", _client)
+    yield
+    game_catalog.clear_caches()
 
 
 def test_catalog_filters_by_exact_console(fake_wikidata):
@@ -102,7 +127,61 @@ def test_catalog_filters_by_exact_console(fake_wikidata):
     ns = asyncio.run(game_catalog.search_games("mario kart", "Nintendo Switch"))
     assert [g["title"] for g in ns] == ["Mario Kart 8 Deluxe", "Mario Kart Live"]
     assert asyncio.run(game_catalog.search_games("  ", "Nintendo Switch")) == []
+    assert asyncio.run(game_catalog.search_games("x", "Nintendo Switch")) == []   # too short
     assert asyncio.run(game_catalog.search_games("nothing here", "Nintendo Switch")) == []
+
+
+def test_catalog_search_is_platform_scoped_and_prefix(fake_wikidata):
+    ns2 = asyncio.run(game_catalog.search_games("Pokop", "Nintendo Switch 2"))
+    assert "Pokémon Pokopia" in [g["title"] for g in ns2]
+    full = [c["srsearch"] for c in CALLS if c.get("action") == "query"]
+    # Last word becomes a prefix and the search is restricted to the console item
+    # (the decoy "Welcome Tour" item is not mistaken for the console).
+    assert full == ["Pokop* haswbstatement:P400=Q_NS2"]
+
+
+def test_catalog_caches_results_and_platform(fake_wikidata):
+    asyncio.run(game_catalog.search_games("mario kart", "Nintendo Switch 2"))
+    n = len(CALLS)
+    asyncio.run(game_catalog.search_games("Mario  Kart", "Nintendo Switch 2"))   # same query
+    assert len(CALLS) == n
+    asyncio.run(game_catalog.search_games("mario", "Nintendo Switch 2"))
+    # Console already resolved: no second wbsearchentities for "Nintendo Switch 2".
+    assert sum(1 for c in CALLS if c.get("search") == "Nintendo Switch 2") == 1
+
+
+def test_catalog_unresolved_console_uses_video_game_filter(fake_wikidata):
+    res = asyncio.run(game_catalog.search_games("mario kart", "Nintendo Switch 3"))
+    assert res == []   # no game lists that platform
+    assert any("P31=Q7889" in c.get("srsearch", "") for c in CALLS)
+
+
+def test_catalog_retries_once_on_timeout_and_429(monkeypatch):
+    game_catalog.clear_caches()
+    state = {"n": 0}
+
+    def handler(request):
+        p = request.url.params
+        state["n"] += 1
+        if p.get("action") == "wbsearchentities":
+            if state["n"] == 1:
+                raise httpx.ReadTimeout("slow")
+            if p["search"] == "Nintendo Switch 2":
+                return httpx.Response(200, json={"search": [{"id": "Q_NS2"}]})
+            return httpx.Response(200, json={"search": []})
+        if p.get("action") == "query":
+            if not state.get("q429"):
+                state["q429"] = True
+                return httpx.Response(429, headers={"Retry-After": "0"})
+            return httpx.Response(200, json={"query": {"search": [{"title": "Q1"}]}})
+        return _wikidata_handler(request)
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(game_catalog.httpx, "AsyncClient",
+                        lambda *a, **k: real(*a, **{**k, "transport": httpx.MockTransport(handler)}))
+    res = asyncio.run(game_catalog.search_games("mario kart world", "Nintendo Switch 2"))
+    assert [g["title"] for g in res] == ["Mario Kart World"]
+    game_catalog.clear_caches()
 
 
 def test_catalog_route_renders_add_forms_and_manual_row(client, fake_wikidata):
@@ -120,6 +199,12 @@ def test_catalog_outage_still_offers_manual_add(client, monkeypatch):
     monkeypatch.setattr(game_catalog, "search_games", boom)
     r = client.get("/catalog/search", params={"q": "Mario Kart World", "system": "Nintendo Switch 2"})
     assert "unavailable" in r.text and "Add manually" in r.text
+    # An exception with an empty message still names what went wrong.
+    async def timeout(q, system=""):
+        raise httpx.ReadTimeout("")
+    monkeypatch.setattr(game_catalog, "search_games", timeout)
+    r = client.get("/catalog/search", params={"q": "Mario Kart World", "system": "Nintendo Switch 2"})
+    assert "ReadTimeout" in r.text
 
 
 # --- add to Wanted ---------------------------------------------------------------
@@ -300,3 +385,45 @@ def test_library_to_wanted_allows_unsupported_platform(client):
     with Session(engine) as s:
         g = s.exec(select(WantedGame)).one()
         assert (g.game_title, g.ra_game_id, g.status) == ("Mario Kart World", None, HuntStatus.hunting)
+
+
+def test_empty_hunt_logs_warning_with_per_source_diagnostics(fresh_engine, tmp_path, monkeypatch):
+    from app.db.models import AppLog
+    wid, _ = _seed_hunt(tmp_path)
+    src = _Src(["Mario Kart 8 Deluxe.nsp"])
+    monkeypatch.setattr(hunter, "_enabled_srcs", lambda session: [src])
+    monkeypatch.setattr(hunter, "RAClient", _NoRA)
+    asyncio.run(hunter.auto_hunt(wid))
+    with Session(engine) as s:
+        rows = s.exec(select(AppLog).where(AppLog.message.contains("No downloadable files found"))).all()
+    assert len(rows) == 1 and rows[0].level == "warning"
+    assert f"{src.source_id}:" in rows[0].message and "missing title words" in rows[0].message
+
+
+def test_external_search_retries_unaccented_and_logs_why_nothing_fit(fresh_engine, monkeypatch):
+    from app.db.models import AppLog
+    from app.services import external_hunt
+    from app.services.title_utils import significant_terms
+
+    class _Client:
+        client_id = "download_client"
+        protocols = {"torrent"}
+
+        def __init__(self):
+            self.queries = []
+
+        async def search(self, q, system=""):
+            self.queries.append(q)
+            # Only the accent-free query finds anything — and it's the wrong game.
+            return [{"title": "Pokemon Scarlet NSW", "protocol": "torrent"}] if "é" not in q else []
+
+    c = _Client()
+    monkeypatch.setattr(external_hunt, "_enabled_client", lambda session: c)
+    ok = asyncio.run(external_hunt.submit_external(
+        1, set(), significant_terms("Pokémon Pokopia"), set(), "Nintendo Switch 2", "Pokémon Pokopia",
+        strict=True))
+    assert ok is False
+    assert c.queries == ["Pokémon Pokopia", "Pokemon Pokopia"]
+    with Session(engine) as s:
+        row = s.exec(select(AppLog).where(AppLog.message.contains("no acceptable release"))).one()
+    assert row.level == "warning" and "1 release(s)" in row.message and "1 irrelevant" in row.message

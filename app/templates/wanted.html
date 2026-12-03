@@ -102,7 +102,8 @@
             <div class="flex flex-col sm:flex-row gap-3 mb-4">
                 <select id="nora-system-select" name="system"
                     class="bg-gray-800 border border-gray-700 text-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500 w-full sm:w-64"
-                    hx-get="/catalog/search" hx-target="#nora-results" hx-include="#nora-query" hx-trigger="change">
+                    hx-get="/catalog/search" hx-target="#nora-results" hx-include="#nora-query" hx-trigger="change"
+                    hx-sync="#nora-query:replace" hx-indicator="#nora-spinner">
                     <option value="">Select a console…</option>
                     {% if non_ra_systems[0] %}
                     <optgroup label="No RA platform">
@@ -117,8 +118,8 @@
                 </select>
                 <input type="search" id="nora-query" name="q" placeholder="Search by game title..." autocomplete="off"
                     class="flex-1 bg-gray-800 border border-gray-700 text-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500 placeholder-gray-600"
-                    hx-get="/catalog/search" hx-target="#nora-results" hx-trigger="input changed delay:500ms, search"
-                    hx-include="#nora-system-select" hx-indicator="#nora-spinner">
+                    hx-get="/catalog/search" hx-target="#nora-results" hx-trigger="input changed delay:700ms, search"
+                    hx-sync="this:replace" hx-include="#nora-system-select" hx-indicator="#nora-spinner">
                 <div id="nora-spinner" class="htmx-indicator flex items-center px-2">
                     <svg class="animate-spin h-4 w-4 text-gray-400" fill="none" viewBox="0 0 24 24">
                         <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>

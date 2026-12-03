@@ -35,7 +35,7 @@ from app.services import sources as source_registry
 from app.services.hasher import extract_rom_from_zip, hash_rom
 from app.services.ra_client import DEFAULT_FOLDER_MAP, RAClient
 from app.services.rahasher import compute_ra_hash, ra_hash_or_fallback
-from app.services.title_utils import search_title, search_variations, significant_terms, title_is_relevant
+from app.services.title_utils import fold, search_title, search_variations, significant_terms, title_is_relevant
 from app.services import settings as app_settings
 
 
@@ -113,7 +113,7 @@ def _file_score(file_name: str, ra_stems: set[str], title_terms: set[str]) -> in
     game title — so score 0 reliably means "unrelated game" even when RA hashes
     couldn't be loaded (previously a region freebie gave every file a nonzero
     score, so unrelated NDS files for a Wii hunt slipped through)."""
-    stem = Path(file_name).stem.lower()
+    stem = fold(Path(file_name).stem)
     name_score = 0
 
     if stem in ra_stems:
@@ -257,7 +257,7 @@ def _owned_accepted_copy(session: Session, accepted_hashes: set[str]):
 def _names_all_terms(file_name: str, title_terms: set[str]) -> bool:
     """Every significant title word appears in the file name (the strict match used
     when a find can't be hash-verified)."""
-    stem = Path(file_name).stem.lower()
+    stem = fold(Path(file_name).stem)
     return bool(title_terms) and all(t in stem for t in title_terms)
 
 
@@ -279,6 +279,27 @@ def _verified_game_id(matched_id, expected_id, file_hash, accepted_hashes) -> in
         # Download/LibraryEntry carries the real game id for covers + collection links.
         return expected_id if expected_id is not None else matched_id
     return None
+
+
+def _no_files_summary(game_title: str, system: str, srcs, diag: dict) -> str:
+    """One-line reason for an empty hunt, e.g.
+    'No downloadable files found: X (Switch 2) — archive_org: 0 hits; vimm: 12 hits, 30 files, 30 unrelated'."""
+    if not srcs:
+        return f"No downloadable files found: {game_title} ({system}) — no ROM sources enabled"
+    parts = []
+    for src in srcs:
+        d = diag.get(src.source_id, {})
+        bits = [f"{d.get('hits', 0)} hits"]
+        if d.get("files"):
+            bits.append(f"{d['files']} files")
+        if d.get("unrelated"):
+            bits.append(f"{d['unrelated']} unrelated")
+        if d.get("missing_terms"):
+            bits.append(f"{d['missing_terms']} missing title words")
+        if d.get("errors"):
+            bits.append(f"{len(d['errors'])} errors")
+        parts.append(f"{src.source_id}: {', '.join(bits)}")
+    return f"No downloadable files found: {game_title} ({system}) — " + "; ".join(parts)
 
 
 async def auto_hunt(wanted_id: int) -> None:
@@ -329,7 +350,7 @@ async def auto_hunt(wanted_id: int) -> None:
                 if h.get("MD5"):
                     ra_hashes.add(h["MD5"].lower())
                 if h.get("Name"):
-                    ra_stems.add(Path(h["Name"]).stem.lower())
+                    ra_stems.add(fold(Path(h["Name"]).stem))
         except Exception as exc:
             applog.warning("hunt", f"Could not fetch RA hashes: {exc}", {"wanted_id": wanted_id})
 
@@ -396,15 +417,23 @@ async def auto_hunt(wanted_id: int) -> None:
                 return False
 
         search_results: list[tuple] = []  # (src, result_dict)
+        # Per-source tally for the "nothing found" warning: hits, files, why dropped.
+        diag: dict[str, dict] = {
+            x.source_id: {"hits": 0, "files": 0, "unrelated": 0, "missing_terms": 0, "errors": []}
+            for x in srcs
+        }
         for src in srcs:
             src_hits: list[tuple] = []
             for query in queries:
                 try:
                     found = await src.search(query, system)
                 except Exception as exc:
-                    applog.warning("hunt", f"Search error ({src.source_id}): {exc}")
+                    msg = str(exc) or type(exc).__name__
+                    applog.warning("hunt", f"Search error ({src.source_id}): {msg}")
+                    diag[src.source_id]["errors"].append(msg[:200])
                     continue
                 src_hits.extend((src, r) for r in found)
+                diag[src.source_id]["hits"] += len(found)
                 if any(title_is_relevant(r.get("title") or r.get("identifier", ""), title_terms)
                        for r in found):
                     break
@@ -422,20 +451,25 @@ async def auto_hunt(wanted_id: int) -> None:
                     fname = f.get("name", "")
                     key = (src.source_id, identifier, fname)
                     if key not in seen_keys:
+                        diag[src.source_id]["files"] += 1
                         score = _file_score(fname, ra_stems, title_terms)
                         # score 0 = matches neither an RA ROM name nor the game
                         # title → unrelated game from a loose/collection search.
                         # Always skip (works even when RA stems failed to load).
                         if score == 0:
+                            diag[src.source_id]["unrelated"] += 1
                             continue
                         # Unverifiable: the all-but-one title rule would accept a sibling
                         # ("Mario Kart 8 Deluxe" for "Mario Kart World"), so demand every word.
                         if non_ra and not _names_all_terms(fname, title_terms):
+                            diag[src.source_id]["missing_terms"] += 1
                             continue
                         seen_keys.add(key)
                         candidates.append((score, src, identifier, f))
             except Exception as exc:
-                applog.warning("hunt", f"get_files error ({src.source_id}): {exc}", {"identifier": identifier})
+                msg = str(exc) or type(exc).__name__
+                applog.warning("hunt", f"get_files error ({src.source_id}): {msg}", {"identifier": identifier})
+                diag[src.source_id]["errors"].append(msg[:200])
                 continue
 
         candidates.sort(key=lambda x: x[0], reverse=True)
@@ -447,7 +481,12 @@ async def auto_hunt(wanted_id: int) -> None:
             candidates = candidates[:_MAX_CANDIDATES]
 
         if not candidates:
-            applog.info("hunt", f"No downloadable files found: {game_title}", {"wanted_id": wanted_id})
+            # A warning, not info: an empty hunt is worth a look (source down, title
+            # spelled differently on the sites, console not carried by any source).
+            applog.warning("hunt", _no_files_summary(game_title, system, srcs, diag), {
+                "wanted_id": wanted_id, "system": system, "queries": queries,
+                "title_terms": sorted(title_terms), "non_ra": non_ra, "sources": diag,
+            })
             if await _try_external():
                 return
             _mark_exhausted(wanted_id)

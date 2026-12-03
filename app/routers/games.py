@@ -227,11 +227,14 @@ async def catalog_search(
     q = q.strip()
     games: list[dict] = []
     error = None
-    if q and system:
+    if len(q) >= game_catalog.MIN_QUERY_LEN and system:
         try:
             games = await game_catalog.search_games(q, system)
         except Exception as exc:
-            error = f"Game catalog (Wikidata) unavailable: {exc}"
+            error = f"Game catalog (Wikidata) unavailable: {str(exc) or type(exc).__name__}"
+            applog.warning("search", f"Non-RA game search failed: \"{q}\" [{system}]: {error}", {
+                "query": q, "system": system, "error_type": type(exc).__name__,
+            })
         applog.verbose("search", f"Non-RA game search: \"{q}\" [{system}] → {len(games)} result(s)", {
             "query": q, "system": system, "results": len(games), "error": error,
         })

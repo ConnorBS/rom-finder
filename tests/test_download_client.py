@@ -79,3 +79,61 @@ def test_protocols_reflect_configured_backends():
 def test_infohash_from_magnet():
     h = dc._infohash_from_magnet("magnet:?xt=urn:btih:0123456789ABCDEF0123456789abcdef01234567&dn=x")
     assert h == "0123456789abcdef0123456789abcdef01234567"
+
+
+class _SeqClient:
+    """Answers successive Prowlarr calls from a list; records each call's categories."""
+    def __init__(self, answers, calls):
+        self._a, self._calls = answers, calls
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *a):
+        return False
+
+    async def get(self, url, params=None, headers=None):
+        self._calls.append([v for k, v in params if k == "categories"])
+        ans = self._a.pop(0)
+        if isinstance(ans, Exception):
+            raise ans
+        return _Resp(ans)
+
+
+def _make_seq(monkeypatch, answers):
+    calls: list = []
+    monkeypatch.setattr(dc.httpx, "AsyncClient", lambda *a, **k: _SeqClient(answers, calls))
+    c = dc.TorrentUsenetClient()
+    c.configure({"prowlarr_url": "http://p:9696", "prowlarr_api_key": "k", "qbit_url": "http://q:8080",
+                 "prowlarr_categories": "1000,8000"})
+    return c, calls
+
+
+def test_search_retries_without_categories_when_empty(monkeypatch):
+    hit = [{"title": "Pokemon Pokopia NSW", "downloadUrl": "http://x/t", "protocol": "torrent"}]
+    c, calls = _make_seq(monkeypatch, [[], hit])
+    res = asyncio.run(c.search("Pokemon Pokopia"))
+    assert [r["title"] for r in res] == ["Pokemon Pokopia NSW"]
+    assert calls == [["1000", "8000"], []]
+
+
+def test_search_timeout_message_is_not_empty(monkeypatch):
+    c, _ = _make_seq(monkeypatch, [dc.httpx.ReadTimeout("")])
+    with pytest.raises(dc.SourceNetworkError) as ei:
+        asyncio.run(c.search("x"))
+    assert "timed out after 90s" in str(ei.value) and "ReadTimeout" in str(ei.value)
+
+
+def test_search_other_error_names_type_when_message_empty(monkeypatch):
+    c, _ = _make_seq(monkeypatch, [dc.httpx.RemoteProtocolError("")])
+    with pytest.raises(dc.SourceNetworkError) as ei:
+        asyncio.run(c.search("x"))
+    assert str(ei.value) == "Prowlarr search failed: RemoteProtocolError"
+
+
+def test_search_timeout_setting(monkeypatch):
+    c = dc.TorrentUsenetClient()
+    c.configure({"prowlarr_timeout": "150"})
+    assert c.search_timeout == 150.0
+    c.configure({"prowlarr_timeout": "abc"})
+    assert c.search_timeout == 90.0
