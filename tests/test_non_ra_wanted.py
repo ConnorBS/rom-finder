@@ -109,6 +109,7 @@ def _wikidata_handler(request: httpx.Request) -> httpx.Response:
 def fake_wikidata(monkeypatch):
     real = httpx.AsyncClient
     game_catalog.clear_caches()
+    monkeypatch.setattr(game_catalog, "_MIN_INTERVAL", 0)
     CALLS.clear()
 
     def _client(*a, **k):
@@ -150,38 +151,77 @@ def test_catalog_caches_results_and_platform(fake_wikidata):
     assert sum(1 for c in CALLS if c.get("search") == "Nintendo Switch 2") == 1
 
 
-def test_catalog_unresolved_console_uses_video_game_filter(fake_wikidata):
-    res = asyncio.run(game_catalog.search_games("mario kart", "Nintendo Switch 3"))
-    assert res == []   # no game lists that platform
-    assert any("P31=Q7889" in c.get("srsearch", "") for c in CALLS)
+def test_catalog_unknown_console_returns_nothing_without_searching(fake_wikidata):
+    assert asyncio.run(game_catalog.search_games("mario kart", "Nintendo Switch 3")) == []
+    assert not [c for c in CALLS if c.get("action") == "query"]
+    # The "no such console" answer is cached too.
+    n = len(CALLS)
+    asyncio.run(game_catalog.search_games("zelda", "Nintendo Switch 3"))
+    assert len(CALLS) == n
 
 
-def test_catalog_retries_once_on_timeout_and_429(monkeypatch):
+def test_catalog_request_budget(fake_wikidata):
+    asyncio.run(game_catalog.search_games("mario kart", "Nintendo Switch 2"))
+    # console resolution (prefix + labels) + full-text + prefix + ONE details call;
+    # never a per-platform label lookup for the games' other platforms.
+    assert [c["action"] for c in CALLS] == [
+        "wbsearchentities", "wbgetentities", "query", "wbsearchentities", "wbgetentities"]
+    CALLS.clear()
+    asyncio.run(game_catalog.search_games("mario", "Nintendo Switch 2"))
+    assert [c["action"] for c in CALLS] == ["query", "wbsearchentities", "wbgetentities"]
+
+
+def test_catalog_429_pauses_searching_instead_of_retrying(monkeypatch):
     game_catalog.clear_caches()
+    monkeypatch.setattr(game_catalog, "_MIN_INTERVAL", 0)
+    hits = []
+
+    def handler(request):
+        hits.append(request.url.params.get("action"))
+        return httpx.Response(429, headers={"Retry-After": "120"})
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(game_catalog.httpx, "AsyncClient",
+                        lambda *a, **k: real(*a, **{**k, "transport": httpx.MockTransport(handler)}))
+    with pytest.raises(game_catalog.CatalogRateLimited) as ei:
+        asyncio.run(game_catalog.search_games("mario kart", "Nintendo Switch 2"))
+    assert ei.value.fresh and ei.value.retry_in == 120 and len(hits) == 1
+    with pytest.raises(game_catalog.CatalogRateLimited) as ei:
+        asyncio.run(game_catalog.search_games("zelda", "Nintendo Switch 2"))
+    assert not ei.value.fresh and len(hits) == 1     # paused: no request sent
+    game_catalog.clear_caches()
+
+
+def test_catalog_retries_once_on_timeout(monkeypatch):
+    game_catalog.clear_caches()
+    monkeypatch.setattr(game_catalog, "_MIN_INTERVAL", 0)
     state = {"n": 0}
 
     def handler(request):
-        p = request.url.params
         state["n"] += 1
-        if p.get("action") == "wbsearchentities":
-            if state["n"] == 1:
-                raise httpx.ReadTimeout("slow")
-            if p["search"] == "Nintendo Switch 2":
-                return httpx.Response(200, json={"search": [{"id": "Q_NS2"}]})
-            return httpx.Response(200, json={"search": []})
-        if p.get("action") == "query":
-            if not state.get("q429"):
-                state["q429"] = True
-                return httpx.Response(429, headers={"Retry-After": "0"})
-            return httpx.Response(200, json={"query": {"search": [{"title": "Q1"}]}})
+        if state["n"] == 1:
+            raise httpx.ReadTimeout("slow")
         return _wikidata_handler(request)
 
     real = httpx.AsyncClient
     monkeypatch.setattr(game_catalog.httpx, "AsyncClient",
                         lambda *a, **k: real(*a, **{**k, "transport": httpx.MockTransport(handler)}))
-    res = asyncio.run(game_catalog.search_games("mario kart world", "Nintendo Switch 2"))
-    assert [g["title"] for g in res] == ["Mario Kart World"]
+    res = asyncio.run(game_catalog.search_games("mario kart", "Nintendo Switch 2"))
+    assert [g["title"] for g in res] == ["Mario Kart World", "Mario Kart Live"]
     game_catalog.clear_caches()
+
+
+def test_catalog_user_agent_contact_is_opt_in():
+    assert game_catalog.user_agent() == "rom-finder/1.0 (self-hosted game library manager)"
+    assert game_catalog.user_agent(" me@x.org ").endswith("; me@x.org)")
+
+
+def test_catalog_route_shows_rate_limit(client, monkeypatch):
+    async def limited(q, system="", contact=""):
+        raise game_catalog.CatalogRateLimited(60, fresh=True)
+    monkeypatch.setattr(game_catalog, "search_games", limited)
+    r = client.get("/catalog/search", params={"q": "Mario Kart World", "system": "Nintendo Switch 2"})
+    assert "rate limit" in r.text and "Add manually" in r.text
 
 
 def test_catalog_route_renders_add_forms_and_manual_row(client, fake_wikidata):
@@ -194,13 +234,13 @@ def test_catalog_route_renders_add_forms_and_manual_row(client, fake_wikidata):
 
 
 def test_catalog_outage_still_offers_manual_add(client, monkeypatch):
-    async def boom(q, system=""):
+    async def boom(q, system="", contact=""):
         raise httpx.ConnectError("down")
     monkeypatch.setattr(game_catalog, "search_games", boom)
     r = client.get("/catalog/search", params={"q": "Mario Kart World", "system": "Nintendo Switch 2"})
     assert "unavailable" in r.text and "Add manually" in r.text
     # An exception with an empty message still names what went wrong.
-    async def timeout(q, system=""):
+    async def timeout(q, system="", contact=""):
         raise httpx.ReadTimeout("")
     monkeypatch.setattr(game_catalog, "search_games", timeout)
     r = client.get("/catalog/search", params={"q": "Mario Kart World", "system": "Nintendo Switch 2"})

@@ -13,6 +13,7 @@ from app.services.title_utils import (
     search_variations, stem_from_rom_name, significant_terms, title_is_relevant,
 )
 from app.services import logger as applog
+from app.services import settings as app_settings
 
 router = APIRouter()
 templates = Jinja2Templates(directory="app/templates")
@@ -228,8 +229,15 @@ async def catalog_search(
     games: list[dict] = []
     error = None
     if len(q) >= game_catalog.MIN_QUERY_LEN and system:
+        with Session(engine) as session:
+            contact = app_settings.get(session, "catalog_contact", "")
         try:
-            games = await game_catalog.search_games(q, system)
+            games = await game_catalog.search_games(q, system, contact=contact)
+        except game_catalog.CatalogRateLimited as exc:
+            error = str(exc)
+            # Log the moment the limit is hit, not every keystroke while paused.
+            (applog.warning if exc.fresh else applog.verbose)(
+                "search", f"Non-RA game search: {error}", {"query": q, "system": system})
         except Exception as exc:
             error = f"Game catalog (Wikidata) unavailable: {str(exc) or type(exc).__name__}"
             applog.warning("search", f"Non-RA game search failed: \"{q}\" [{system}]: {error}", {

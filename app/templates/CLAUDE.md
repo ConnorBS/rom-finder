@@ -165,7 +165,7 @@ re-renders (`_render_card`) carry `goal_icons` via `_card_ctx`; the datalists li
 **+ Add Game** is always shown (the Import hub button still needs RA creds). The panel has two
 tabs (`switchAddTab`): **RetroAchievements** (the `/ra/search` picker, with a creds notice when RA
 isn't configured) and **Not on RA** (`#nora-system-select` with optgroups *No RA platform* /
-*RA platform (game not on RA)* + `#nora-query` → `GET /catalog/search` into `#nora-results`; the input fires after 700ms with
+*RA platform (game not on RA)* + `#nora-query` → `GET /catalog/search` into `#nora-results`; the input fires after 1000ms with
 `hx-sync="this:replace"` and the select syncs on the input, so a new keystroke aborts the
 in-flight search instead of queueing it; fewer than 2 characters shows a hint).
 Without RA creds the Not-on-RA tab is preselected. Non-RA cards show `· ⊘ No RA` under the

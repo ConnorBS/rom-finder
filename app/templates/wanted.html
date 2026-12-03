@@ -118,7 +118,7 @@
                 </select>
                 <input type="search" id="nora-query" name="q" placeholder="Search by game title..." autocomplete="off"
                     class="flex-1 bg-gray-800 border border-gray-700 text-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500 placeholder-gray-600"
-                    hx-get="/catalog/search" hx-target="#nora-results" hx-trigger="input changed delay:700ms, search"
+                    hx-get="/catalog/search" hx-target="#nora-results" hx-trigger="input changed delay:1000ms, search"
                     hx-sync="this:replace" hx-include="#nora-system-select" hx-indicator="#nora-spinner">
                 <div id="nora-spinner" class="htmx-indicator flex items-center px-2">
                     <svg class="animate-spin h-4 w-4 text-gray-400" fill="none" viewBox="0 0 24 24">

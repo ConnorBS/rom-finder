@@ -119,6 +119,9 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "romm_last_request": "",
     "romm_last_result": "",
     "romm_last_error": "",
+    # Optional contact appended to the Wikidata User-Agent (services/game_catalog.py) —
+    # blank by default; the user opts in if Wikimedia throttles the anonymous one.
+    "catalog_contact": "",
     # Hash-aware subset cache (services/subsets.py) — last RA-backed refresh.
     "subset_cache_last_sync": "",
 }

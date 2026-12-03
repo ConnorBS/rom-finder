@@ -441,6 +441,25 @@
         </section>
 
         <section>
+            <h2 class="text-sm font-semibold text-gray-300 uppercase tracking-wider mb-4">Game catalog (Wikidata)</h2>
+            <div class="bg-gray-900 border border-gray-800 rounded-lg px-5 py-4 space-y-3">
+                <p class="text-xs text-gray-600">The Wanted page's <em>Not on RA</em> search looks games up on Wikidata. Wikimedia limits clients that don't identify themselves more tightly; if searches keep hitting "rate limit reached", add a contact here (an email or URL). It is sent to Wikidata in the User-Agent header and nowhere else. Blank sends only "rom-finder/1.0".</p>
+                <div>
+                    <label class="block text-sm text-gray-300 mb-1.5" for="catalog_contact">Contact for Wikidata (optional)</label>
+                    <input
+                        type="text"
+                        id="catalog_contact"
+                        name="catalog_contact"
+                        value="{{ settings.catalog_contact }}"
+                        placeholder="you@example.com"
+                        autocomplete="off"
+                        class="w-full bg-gray-800 border border-gray-700 text-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500"
+                    >
+                </div>
+            </div>
+        </section>
+
+        <section>
             <h2 class="text-sm font-semibold text-gray-300 uppercase tracking-wider mb-4">CHD format check</h2>
             <div class="bg-gray-900 border border-gray-800 rounded-lg px-5 py-4 space-y-3">
                 <div class="flex items-center justify-between gap-4">

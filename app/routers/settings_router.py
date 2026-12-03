@@ -101,6 +101,7 @@ async def settings_page(request: Request, session: Session = Depends(get_session
         "romm_url": get_setting(session, "romm_url"),
         "romm_api_token": get_setting(session, "romm_api_token"),
         "romm_status": _romm_status_ctx(session),
+        "catalog_contact": get_setting(session, "catalog_contact"),
     }
     all_srcs = source_registry.all_sources()
     src_enabled = {
@@ -203,7 +204,9 @@ async def save_settings(
     ra_api_key: str = Form(default=""),
     romm_url: str = Form(default=""),
     romm_api_token: str = Form(default=""),
+    catalog_contact: str = Form(default=""),
 ):
+    set_setting(session, "catalog_contact", " ".join(catalog_contact.split()))
     set_setting(session, "romm_url", romm.normalize_url(romm_url))
     set_setting(session, "romm_api_token", romm_api_token.strip())
     set_setting(session, "download_dir", download_dir)

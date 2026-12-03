@@ -5,27 +5,21 @@ RA's game list only covers games with an achievement set, so a non-RA game (e.g.
 public, no API key, and it records each game's platforms (P400) and release date
 (P577).
 
-Search flow (with a console chosen):
+Search flow (with a console chosen), requests sent ONE AT A TIME (Wikimedia asks
+API clients not to parallelise) and spaced `_MIN_INTERVAL` apart:
 
   1. resolve the console to its Wikidata item(s) (`wbsearchentities` on the console
-     name, kept only on an EXACT label/alias match; cached per console)
-  2. two searches run in parallel and are merged:
-       - full-text, restricted to that platform:
-         `Mario Kart* haswbstatement:P400=Q…` — the trailing `*` makes the last word a
-         prefix, so "Pok"/"Pokop" find "Pokopia"; the platform filter means a franchise
-         word ("Mario") isn't crowded out of the result window by other consoles' games
-       - label/alias prefix search (`wbsearchentities`), which also catches games not
-         yet tagged with a platform-typed statement the full-text index knows about
-     If the console can't be resolved, the full-text search is restricted to video
-     games (`haswbstatement:P31=Q7889`) instead, falling back to unrestricted.
-  3. `wbgetentities` for the hits → label, platforms, release year; platform labels
-     are cached.
+     name, kept only on an EXACT label/alias match) — cached for a day
+  2. full-text search restricted to that platform: `Mario Kart* haswbstatement:P400=Q…`
+     (the trailing `*` makes the last word a prefix, so "Pok"/"Pokop" find "Pokopia")
+  3. only if that found little: a label prefix search (`wbsearchentities`)
+  4. ONE `wbgetentities` for the hits → label, platforms, release year
 
-Results are then filtered to the chosen console by EXACT name/alias match
-(`consoles.match_names`), so "Nintendo Switch" never matches a "Nintendo Switch 2"
-game. Results are cached for a few minutes (typing re-sends the same queries), and a
-timeout / 429 / 5xx is retried once. Pure network + parsing — no DB access (callers
-hold no session across these awaits).
+Games are matched to the console by platform ITEM ID — no per-platform label
+lookups. A console Wikidata has no item for returns nothing. Results are cached for
+30 minutes; a 429 pauses all catalog searches for Retry-After (default 60s) instead of
+retrying, so typing can't keep hammering the limit. Pure network + parsing — no DB
+access (callers hold no session across these awaits).
 """
 
 import asyncio
@@ -38,31 +32,57 @@ from app.services import consoles
 
 WIKIDATA_API = "https://www.wikidata.org/w/api.php"
 VIDEO_GAME_QID = "Q7889"
-# Wikimedia asks API clients for a descriptive User-Agent.
-_HEADERS = {"User-Agent": "rom-finder/1.0 (self-hosted game library manager)"}
+_BASE_UA = "rom-finder/1.0 (self-hosted game library manager)"
 _TIMEOUT = httpx.Timeout(20.0, connect=10.0)
-_SEARCH_LIMIT = 50   # wide enough that a franchise query still reaches the right console
-_IDS_PER_CALL = 50   # wbgetentities cap
-_MAX_IDS = 100       # merged hits fetched per search
+_FULLTEXT_LIMIT = 25     # platform-scoped, so 25 is plenty
+_PREFIX_LIMIT = 20
+_PREFIX_WHEN_UNDER = 5   # the prefix search only runs when full-text found fewer than this
+_IDS_PER_CALL = 50       # wbgetentities cap — merged hits are kept under it: ONE details call
 MIN_QUERY_LEN = 2
-_RESULT_TTL = 600            # seconds
-_PLATFORM_TTL = 6 * 3600     # console → Wikidata item(s), incl. "not found"
-_RETRY_STATUSES = {429, 500, 502, 503, 504}
+_RESULT_TTL = 1800           # seconds
+_PLATFORM_TTL = 24 * 3600    # console → Wikidata item(s), incl. "not found"
+_MIN_INTERVAL = 0.5          # seconds between requests (Wikimedia: send requests serially)
+_DEFAULT_BACKOFF = 60        # seconds paused after a 429 without Retry-After
+_MAX_BACKOFF = 900
 
 _result_cache: dict[tuple[str, str], tuple[float, list[dict]]] = {}
 _platform_qid_cache: dict[str, tuple[float, list[str]]] = {}
 _platform_names_cache: dict[str, tuple[str, set[str]]] = {}
+_locks: dict[int, asyncio.Lock] = {}
+_last_request = 0.0
+_blocked_until = 0.0
+
+
+class CatalogRateLimited(RuntimeError):
+    """Wikidata said "too many requests"; searching is paused until `retry_in` passes.
+    `fresh` is True only for the request that hit the limit (log once, not per keystroke)."""
+    def __init__(self, retry_in: int, fresh: bool):
+        super().__init__(f"Wikidata rate limit reached — catalog search paused for {retry_in}s")
+        self.retry_in, self.fresh = retry_in, fresh
 
 
 def clear_caches() -> None:
+    global _last_request, _blocked_until
     _result_cache.clear()
     _platform_qid_cache.clear()
     _platform_names_cache.clear()
+    _last_request = _blocked_until = 0.0
 
 
-def _chunks(items: list[str], n: int):
-    for i in range(0, len(items), n):
-        yield items[i:i + n]
+def user_agent(contact: str = "") -> str:
+    """Wikimedia throttles anonymous-looking clients harder; an optional user-supplied
+    contact (setting `catalog_contact`, blank by default) is appended when given."""
+    contact = " ".join((contact or "").split())
+    return f"rom-finder/1.0 (self-hosted game library manager; {contact})" if contact else _BASE_UA
+
+
+def _lock() -> asyncio.Lock:
+    # One lock per event loop (tests run several loops; a Lock binds to the loop it waits on).
+    loop = asyncio.get_running_loop()
+    lk = _locks.get(id(loop))
+    if lk is None:
+        lk = _locks[id(loop)] = asyncio.Lock()
+    return lk
 
 
 def _claim_ids(entity: dict, prop: str) -> list[str]:
@@ -108,29 +128,50 @@ def _fulltext_query(query: str) -> str:
     return " ".join(words)
 
 
+def _retry_after(r: httpx.Response) -> int:
+    v = r.headers.get("Retry-After", "")
+    secs = int(v) if v.isdigit() else _DEFAULT_BACKOFF
+    return max(1, min(secs, _MAX_BACKOFF))
+
+
 async def _get(client: httpx.AsyncClient, params: dict) -> dict:
-    """GET with ONE retry on timeout / 429 / 5xx (a single slow Wikidata response
-    otherwise surfaces as a failed search)."""
-    for attempt in (1, 2):
-        try:
-            r = await client.get(WIKIDATA_API, params={**params, "format": "json"})
-            if r.status_code in _RETRY_STATUSES and attempt == 1:
-                wait = r.headers.get("Retry-After", "")
-                await asyncio.sleep(min(float(wait), 5.0) if wait.isdigit() else 1.0)
+    """One Wikidata request: serialized and spaced `_MIN_INTERVAL` apart across the app.
+    A 429 is NOT retried — it pauses all catalog searches for Retry-After (default
+    60s) so typing can't keep hammering a limit. A timeout / 5xx is retried once."""
+    global _last_request, _blocked_until
+    now = time.monotonic()
+    if now < _blocked_until:
+        raise CatalogRateLimited(int(_blocked_until - now) + 1, fresh=False)
+    async with _lock():
+        for attempt in (1, 2):
+            wait = _last_request + _MIN_INTERVAL - time.monotonic()
+            if wait > 0:
+                await asyncio.sleep(wait)
+            try:
+                r = await client.get(WIKIDATA_API, params={**params, "format": "json"})
+            except httpx.TimeoutException:
+                _last_request = time.monotonic()
+                if attempt == 2:
+                    raise
+                continue
+            _last_request = time.monotonic()
+            if r.status_code == 429:
+                secs = _retry_after(r)
+                _blocked_until = time.monotonic() + secs
+                raise CatalogRateLimited(secs, fresh=True)
+            if r.status_code >= 500 and attempt == 1:
+                await asyncio.sleep(1.0)
                 continue
             r.raise_for_status()
             return r.json()
-        except httpx.TimeoutException:
-            if attempt == 2:
-                raise
     raise RuntimeError("unreachable")
 
 
 async def _get_entities(client: httpx.AsyncClient, ids: list[str], props: str) -> dict:
     entities: dict = {}
-    for chunk in _chunks(ids, _IDS_PER_CALL):
+    for i in range(0, len(ids), _IDS_PER_CALL):
         data = await _get(client, {
-            "action": "wbgetentities", "ids": "|".join(chunk), "props": props,
+            "action": "wbgetentities", "ids": "|".join(ids[i:i + _IDS_PER_CALL]), "props": props,
             "languages": "en", "languagefallback": "1",
         })
         entities.update(data.get("entities", {}))
@@ -140,13 +181,13 @@ async def _get_entities(client: httpx.AsyncClient, ids: list[str], props: str) -
 async def _fulltext(client: httpx.AsyncClient, srsearch: str) -> list[str]:
     data = await _get(client, {
         "action": "query", "list": "search", "srsearch": srsearch,
-        "srnamespace": "0", "srlimit": str(_SEARCH_LIMIT),
+        "srnamespace": "0", "srlimit": str(_FULLTEXT_LIMIT), "srinfo": "", "srprop": "",
     })
     return [h["title"] for h in data.get("query", {}).get("search", [])
             if str(h.get("title", "")).startswith("Q")]
 
 
-async def _prefix(client: httpx.AsyncClient, text: str, limit: int = _SEARCH_LIMIT) -> list[str]:
+async def _prefix(client: httpx.AsyncClient, text: str, limit: int = _PREFIX_LIMIT) -> list[str]:
     data = await _get(client, {
         "action": "wbsearchentities", "search": text, "language": "en",
         "uselang": "en", "type": "item", "limit": str(limit),
@@ -155,7 +196,8 @@ async def _prefix(client: httpx.AsyncClient, text: str, limit: int = _SEARCH_LIM
 
 
 async def _platform_qids(client: httpx.AsyncClient, system: str) -> list[str]:
-    """Wikidata item(s) whose label/alias exactly equals the console's name/alias."""
+    """Wikidata item(s) whose label/alias exactly equals the console's name/alias.
+    Usually 2 requests, then cached for a day (also when nothing matched)."""
     hit = _platform_qid_cache.get(system)
     if hit and time.monotonic() - hit[0] < _PLATFORM_TTL:
         return hit[1]
@@ -179,26 +221,22 @@ async def _platform_qids(client: httpx.AsyncClient, system: str) -> list[str]:
     return qids
 
 
-async def _gather_ids(client: httpx.AsyncClient, *coros) -> list[str]:
-    """Run searches in parallel; merge in order, de-duplicated. One failing search is
-    tolerated; only when all fail is the first error raised."""
-    results = await asyncio.gather(*coros, return_exceptions=True)
-    errors = [r for r in results if isinstance(r, BaseException)]
-    if errors and len(errors) == len(results):
-        raise errors[0]
+def _merge(*lists: list[str]) -> list[str]:
     merged: list[str] = []
-    for r in results:
-        if isinstance(r, BaseException):
-            continue
-        for q in r:
+    for lst in lists:
+        for q in lst:
             if q not in merged:
                 merged.append(q)
-    return merged[:_MAX_IDS]
+    return merged[:_IDS_PER_CALL]
 
 
-async def search_games(query: str, system: str = "") -> list[dict]:
+async def search_games(query: str, system: str = "", contact: str = "") -> list[dict]:
     """Video games matching `query`, as `[{title, year, platforms, qid, url}]`.
-    With `system`, only games released on that console are returned."""
+    With `system`, only games released on that console are returned.
+
+    Request budget per (uncached) search: full-text (1) + the label-prefix search only
+    when full-text found little (0–1) + one details call (1). Resolving a console costs
+    ~2 more, once a day. Raises `CatalogRateLimited` while Wikidata has us paused."""
     query = " ".join((query or "").split())
     if len(query) < MIN_QUERY_LEN:
         return []
@@ -208,44 +246,38 @@ async def search_games(query: str, system: str = "") -> list[dict]:
         return hit[1]
 
     text = _fulltext_query(query)
-    async with httpx.AsyncClient(timeout=_TIMEOUT, headers=_HEADERS) as client:
+    async with httpx.AsyncClient(timeout=_TIMEOUT, headers={"User-Agent": user_agent(contact)}) as client:
         plat_qids = await _platform_qids(client, system) if system else []
-        if plat_qids:
-            filt = "|".join(f"P400={q}" for q in plat_qids)
-            qids = await _gather_ids(
-                client, _fulltext(client, f"{text} haswbstatement:{filt}"), _prefix(client, query))
-        else:
-            qids = await _gather_ids(
-                client, _fulltext(client, f"{text} haswbstatement:P31={VIDEO_GAME_QID}"),
-                _prefix(client, query))
-            if not qids:
-                # A new release can be typed as something narrower than "video game" (or
-                # not typed yet); the platform match below still keeps results on-console.
-                qids = await _fulltext(client, text)
-        if not qids:
+        if system and not plat_qids:
+            # Wikidata has no item for this console, so nothing can be matched to it.
             _result_cache[key] = (time.monotonic(), [])
             return []
-        games = await _get_entities(client, qids, "labels|claims")
-        platform_ids = sorted({p for q in qids for p in _claim_ids(games.get(q, {}), "P400")})
-        missing = [p for p in platform_ids if p not in _platform_names_cache]
-        if missing:
-            for pid, ent in (await _get_entities(client, missing, "labels|aliases")).items():
-                _platform_names_cache[pid] = _names(ent)
+        restrict = ("|".join(f"P400={q}" for q in plat_qids) if plat_qids
+                    else f"P31={VIDEO_GAME_QID}")
+        qids = await _fulltext(client, f"{text} haswbstatement:{restrict}")
+        if len(qids) < _PREFIX_WHEN_UNDER:
+            # Catches titles whose label starts with the text but that full-text
+            # ranks/indexes differently; filtered to the console below.
+            qids = _merge(qids, await _prefix(client, query))
+        qids = _merge(qids)
+        games = await _get_entities(client, qids, "labels|claims") if qids else {}
 
-    want = consoles.match_names(system) if system else set()
+    plat_set = set(plat_qids)
     results = []
     for q in qids:   # keep search relevance order
         ent = games.get(q)
         title = _label(ent or {})
         if not ent or not title:
             continue
-        plats = [_platform_names_cache.get(p, ("", set())) for p in _claim_ids(ent, "P400")]
-        if want and not any(names & want for _, names in plats):
+        game_plats = _claim_ids(ent, "P400")
+        # Matched by item id — no per-platform label lookups (that was the request flood).
+        if plat_set and not plat_set & set(game_plats):
             continue
         results.append({
             "title": title,
             "year": _year(ent),
-            "platforms": [label for label, _ in plats if label],
+            "platforms": [_platform_names_cache[p][0] for p in game_plats
+                          if p in _platform_names_cache and _platform_names_cache[p][0]],
             "qid": q,
             "url": f"https://www.wikidata.org/wiki/{q}",
         })
